@@ -25,3 +25,17 @@ class KnowledgeChunk(BaseModel):
     content: str = Field(min_length=1)
     file_path: str = Field(min_length=1)
     chunk_index: int = Field(ge=0)
+
+class RetrievedKnowledgeChunk(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    chunk_id: str
+    source_id: str
+    title: str
+    document_type: str
+    service: str
+    category: str
+    content: str
+    file_path: str
+    chunk_index: int
+    distance: float = Field(ge=0.0)

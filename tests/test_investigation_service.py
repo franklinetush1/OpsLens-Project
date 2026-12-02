@@ -9,7 +9,7 @@ from app.models.user import User
 from app.repositories.incident_repository import IncidentRepository
 from app.services import investigation_service
 from app.services.investigation_service import analyze_incident
-
+from app.schemas.incident import InvestigationResult
 
 def test_detects_hikari_connection_pool_exhaustion() -> None:
     incident = Incident(
@@ -93,6 +93,16 @@ def test_investigation_updates_incident(
         test_session_factory,
     )
 
+    def fail_ai_investigation(incident: Incident) -> InvestigationResult:
+        raise RuntimeError("Simulated LLM failure")
+
+
+    monkeypatch.setattr(
+        investigation_service,
+        "analyze_incident_with_ai",
+        fail_ai_investigation,
+    )
+
     investigation_service.investigate_incident(
         incident.id,
         registered_user.id,
@@ -115,6 +125,7 @@ def test_investigation_updates_incident(
     )
 
 
+
 def test_investigation_failure_sets_failed_status(
     db_session: Session,
     test_session_factory: sessionmaker[Session],
@@ -134,15 +145,19 @@ def test_investigation_failure_sets_failed_status(
     db_session.commit()
     db_session.refresh(incident)
 
-    def raise_error(
-        incident_to_analyze: Incident,
-    ) -> investigation_service.InvestigationResult:
+    def raise_error(incident_to_analyze: Incident) -> InvestigationResult:
         raise RuntimeError("Simulated investigation failure")
 
     monkeypatch.setattr(
         investigation_service,
         "SessionLocal",
         test_session_factory,
+    )
+
+    monkeypatch.setattr(
+        investigation_service,
+        "analyze_incident_with_ai",
+        raise_error,
     )
 
     monkeypatch.setattr(
@@ -162,11 +177,12 @@ def test_investigation_failure_sets_failed_status(
         registered_user.id,
     )
 
-
     assert updated_incident is not None
     db_session.refresh(updated_incident)
+
     assert updated_incident.status == "failed"
     assert updated_incident.investigation_result is None
+
 
 
 def test_investigation_does_not_access_another_users_incident(
@@ -203,3 +219,5 @@ def test_investigation_does_not_access_another_users_incident(
 
     assert incident.status == "submitted"
     assert incident.investigation_result is None
+
+

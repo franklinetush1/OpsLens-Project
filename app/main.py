@@ -74,10 +74,12 @@ def get_incidents(
     current_user: CurrentUser,
     db: Session = Depends(get_db),
 ) -> list[IncidentResponse]:
-    return IncidentRepository.get_all(
-        db,
-        current_user.id,
-    )
+    incidents = IncidentRepository.get_all(db, current_user.id)
+
+    return [
+        IncidentResponse.model_validate(incident)
+        for incident in incidents
+    ]
 
 
 @app.get(

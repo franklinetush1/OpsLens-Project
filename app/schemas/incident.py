@@ -12,6 +12,13 @@ class IncidentCreate(BaseModel):
     severity: str = Field(pattern="^(low|medium|high|critical)$")
     logs: list[str] = Field(default_factory=list)
 
+class InvestigationSource(BaseModel):
+    source_id: str
+    title: str
+    document_type: str
+    file_path: str
+    chunk_id: str
+    distance: float = Field(ge=0.0)
 
 class InvestigationResult(BaseModel):
     root_cause: str
@@ -19,6 +26,8 @@ class InvestigationResult(BaseModel):
     evidence: list[str]
     recommendations: list[str]
     method: str = "rule_based_baseline"
+    sources: list[InvestigationSource] = Field(default_factory=list)
+    missing_information: list[str] = Field(default_factory=list)
 
 
 class IncidentResponse(BaseModel):

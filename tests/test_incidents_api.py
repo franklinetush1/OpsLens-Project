@@ -2,6 +2,10 @@
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+import pytest
+from app.services import investigation_service
+from app.models.incident import Incident
+from app.schemas.incident import InvestigationResult
 
 
 INCIDENT_PAYLOAD = {
@@ -207,7 +211,19 @@ def test_incident_list_is_user_specific(
 def test_background_investigation_completes(
     client: TestClient,
     auth_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    def fail_ai_investigation(
+        incident: Incident,
+    ) -> InvestigationResult:
+        raise RuntimeError("Simulated LLM failure")
+
+    monkeypatch.setattr(
+        investigation_service,
+        "analyze_incident_with_ai",
+        fail_ai_investigation,
+    )
+
     create_response = client.post(
         "/api/v1/incidents",
         json=INCIDENT_PAYLOAD,
@@ -225,7 +241,11 @@ def test_background_investigation_completes(
 
     assert response.status_code == 200
     assert response.json()["status"] == "completed"
-    assert (
-        response.json()["investigation_result"]["root_cause"]
-        == "Database connection pool exhaustion"
+
+    investigation_result = response.json()["investigation_result"]
+
+    assert investigation_result is not None
+    assert investigation_result["root_cause"] == (
+        "Database connection pool exhaustion"
     )
+    assert investigation_result["method"] == "rule_based_baseline"

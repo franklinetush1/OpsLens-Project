@@ -1,0 +1,159 @@
+
+import pytest
+
+from app.models.incident import Incident
+from app.schemas.knowledge import RetrievedKnowledgeChunk
+from app.services.llm_investigation_service import (
+    investigate_with_llm,
+)
+from app.services.llm_service import LLMService
+
+
+def create_incident() -> Incident:
+    return Incident(
+        title="Payment service database connection failure",
+        description="Payment requests are failing because database connections are unavailable.",
+        service_name="payment-service",
+        severity="high",
+        logs=[
+            "HikariPool Active connections: 48/50",
+            "Connection unavailable after 5000ms",
+        ],
+    )
+
+
+def create_knowledge_chunk() -> RetrievedKnowledgeChunk:
+    return RetrievedKnowledgeChunk(
+        chunk_id="RUNBOOK-001-chunk-0",
+        source_id="RUNBOOK-001",
+        title="Database Connection Pool",
+        document_type="runbook",
+        service="payment-service",
+        category="database",
+        content="Check whether database connections are being released correctly.",
+        file_path="knowledge_base/runbooks/database_connection_pool.md",
+        chunk_index=0,
+        distance=0.15,
+    )
+
+
+def test_generates_valid_investigation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    llm_service = LLMService(
+        api_key="test-key",
+        base_url="https://example.com/v1",
+        model="test-model",
+    )
+
+    def fake_generate_json(
+        system_prompt: str,
+        user_prompt: str,
+    ) -> str:
+        return """
+        {
+            "root_cause": "Database connection pool exhaustion",
+            "confidence": 0.9,
+            "evidence": [
+                "HikariPool Active connections: 48/50"
+            ],
+            "recommendations": [
+                "Inspect database connection pool configuration."
+            ],
+            "cited_chunk_ids": ["RUNBOOK-001-chunk-0"],
+            "missing_information": []
+        }
+        """
+
+    monkeypatch.setattr(
+        llm_service,
+        "generate_json",
+        fake_generate_json,
+    )
+
+    result = investigate_with_llm(
+        incident=create_incident(),
+        retrieved_chunks=[create_knowledge_chunk()],
+        llm_service=llm_service,
+    )
+
+    assert result.root_cause == "Database connection pool exhaustion"
+    assert result.cited_chunk_ids == ["RUNBOOK-001-chunk-0"]
+
+
+def test_rejects_unknown_citation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    llm_service = LLMService(
+        api_key="test-key",
+        base_url="https://example.com/v1",
+        model="test-model",
+    )
+
+    def fake_generate_json(
+        system_prompt: str,
+        user_prompt: str,
+    ) -> str:
+        return """
+        {
+            "root_cause": "Database connection pool exhaustion",
+            "confidence": 0.9,
+            "evidence": [],
+            "recommendations": [],
+            "cited_chunk_ids": ["UNKNOWN-CHUNK"],
+            "missing_information": []
+        }
+        """
+
+    monkeypatch.setattr(
+        llm_service,
+        "generate_json",
+        fake_generate_json,
+    )
+
+    with pytest.raises(ValueError, match="not retrieved"):
+        investigate_with_llm(
+            incident=create_incident(),
+            retrieved_chunks=[create_knowledge_chunk()],
+            llm_service=llm_service,
+        )
+
+
+def test_rejects_unsupported_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    llm_service = LLMService(
+        api_key="test-key",
+        base_url="https://example.com/v1",
+        model="test-model",
+    )
+
+    def fake_generate_json(
+        system_prompt: str,
+        user_prompt: str,
+    ) -> str:
+        return """
+        {
+            "root_cause": "Database connection pool exhaustion",
+            "confidence": 0.9,
+            "evidence": [
+                "The database server crashed at 10:30 AM."
+            ],
+            "recommendations": [],
+            "cited_chunk_ids": [],
+            "missing_information": []
+        }
+        """
+
+    monkeypatch.setattr(
+        llm_service,
+        "generate_json",
+        fake_generate_json,
+    )
+
+    with pytest.raises(ValueError, match="could not be verified"):
+        investigate_with_llm(
+            incident=create_incident(),
+            retrieved_chunks=[create_knowledge_chunk()],
+            llm_service=llm_service,
+        )
