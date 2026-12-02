@@ -13,6 +13,14 @@ class IncidentCreate(BaseModel):
     logs: list[str] = Field(default_factory=list)
 
 
+class InvestigationResult(BaseModel):
+    root_cause: str
+    confidence: float = Field(ge=0.0, le=1.0)
+    evidence: list[str]
+    recommendations: list[str]
+    method: str = "rule_based_baseline"
+
+
 class IncidentResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -23,4 +31,5 @@ class IncidentResponse(BaseModel):
     severity: str
     logs: list[str]
     status: str
+    investigation_result: InvestigationResult | None = None
     created_at: datetime

@@ -13,7 +13,8 @@ from app.repositories.incident_repository import IncidentRepository
 from app.repositories.user_repository import UserRepository
 from app.schemas.incident import IncidentCreate, IncidentResponse
 from app.schemas.user import UserCreate, UserResponse
-
+from fastapi import BackgroundTasks
+from app.services.investigation_service import investigate_incident
 
 app = FastAPI(
     title="OpsLens",
@@ -37,6 +38,7 @@ def health_check() -> dict[str, str]:
     return {"status": "healthy"}
 
 
+
 @app.post(
     "/api/v1/incidents",
     response_model=IncidentResponse,
@@ -45,13 +47,23 @@ def health_check() -> dict[str, str]:
 def create_incident(
     incident: IncidentCreate,
     current_user: CurrentUser,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
 ) -> IncidentResponse:
-    return IncidentRepository.create(
+    new_incident = IncidentRepository.create(
         db,
         incident,
         current_user.id,
     )
+
+    background_tasks.add_task(
+        investigate_incident,
+        new_incident.id,
+        current_user.id,
+    )
+
+    return new_incident
+
 
 
 @app.get(

@@ -59,3 +59,30 @@ class IncidentRepository:
         )
 
         return db.scalar(statement)
+
+    @staticmethod
+    def update_investigation(
+        db: Session,
+        incident_id: UUID,
+        user_id: UUID,
+        status: str,
+        investigation_result: dict[str, object] | None,
+    ) -> Incident | None:
+
+        statement = select(Incident).where(
+            Incident.id == incident_id,
+            Incident.user_id == user_id,
+        )
+
+        incident = db.scalar(statement)
+
+        if incident is None:
+            return None
+
+        incident.status = status
+        incident.investigation_result = investigation_result
+
+        db.commit()
+        db.refresh(incident)
+
+        return incident
