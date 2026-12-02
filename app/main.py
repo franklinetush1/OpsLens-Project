@@ -6,6 +6,11 @@ from uuid import UUID
 from app.database import Base, engine, get_db
 from app.schemas.incident import IncidentCreate, IncidentResponse
 from app.repositories.incident_repository import IncidentRepository
+from sqlalchemy.exc import IntegrityError
+
+from app.models.user import User
+from app.schemas.user import UserCreate, UserResponse
+from app.repositories.user_repository import UserRepository
 
 app = FastAPI(
     title="OpsLens",
@@ -66,3 +71,35 @@ def get_incident(
         )
 
     return incident
+
+
+@app.post(
+    "/api/v1/auth/register",
+    response_model=UserResponse,
+    status_code=status.HTTP_201_CREATED
+)
+def register_user(
+    user_data: UserCreate,
+    db: Session = Depends(get_db)
+) -> UserResponse:
+
+    existing_user = UserRepository.get_by_email(
+        db,
+        str(user_data.email)
+    )
+
+    if existing_user is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists"
+        )
+
+    try:
+        return UserRepository.create(db, user_data)
+
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists"
+        ) from None
