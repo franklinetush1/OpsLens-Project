@@ -1,6 +1,7 @@
 
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.incident import Incident
@@ -10,14 +11,19 @@ from app.schemas.incident import IncidentCreate
 class IncidentRepository:
 
     @staticmethod
-    def create(db: Session, incident_data: IncidentCreate) -> Incident:
+    def create(
+        db: Session,
+        incident_data: IncidentCreate,
+        user_id: UUID,
+    ) -> Incident:
 
         new_incident = Incident(
+            user_id=user_id,
             title=incident_data.title,
             description=incident_data.description,
             service_name=incident_data.service_name,
             severity=incident_data.severity,
-            logs=incident_data.logs
+            logs=incident_data.logs,
         )
 
         db.add(new_incident)
@@ -27,19 +33,29 @@ class IncidentRepository:
         return new_incident
 
     @staticmethod
-    def get_all(db: Session) -> list[Incident]:
+    def get_all(
+        db: Session,
+        user_id: UUID,
+    ) -> list[Incident]:
 
-        return (
-            db.query(Incident)
+        statement = (
+            select(Incident)
+            .where(Incident.user_id == user_id)
             .order_by(Incident.created_at.desc())
-            .all()
         )
+
+        return list(db.scalars(statement).all())
 
     @staticmethod
-    def get_by_id(db: Session, incident_id: UUID) -> Incident | None:
+    def get_by_id(
+        db: Session,
+        incident_id: UUID,
+        user_id: UUID,
+    ) -> Incident | None:
 
-        return (
-            db.query(Incident)
-            .filter(Incident.id == incident_id)
-            .first()
+        statement = select(Incident).where(
+            Incident.id == incident_id,
+            Incident.user_id == user_id,
         )
+
+        return db.scalar(statement)

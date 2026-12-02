@@ -1,4 +1,6 @@
 
+from uuid import UUID
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -12,6 +14,11 @@ class UserRepository:
     @staticmethod
     def get_by_email(db: Session, email: str) -> User | None:
         statement = select(User).where(User.email == email)
+        return db.scalar(statement)
+
+    @staticmethod
+    def get_by_id(db: Session, user_id: UUID) -> User | None:
+        statement = select(User).where(User.id == user_id)
         return db.scalar(statement)
 
     @staticmethod

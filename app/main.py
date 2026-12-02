@@ -1,74 +1,92 @@
 
-from fastapi import FastAPI, Depends, HTTPException, status
-from sqlalchemy.orm import Session
 from uuid import UUID
 
-from app.database import Base, engine, get_db
-from app.schemas.incident import IncidentCreate, IncidentResponse
-from app.repositories.incident_repository import IncidentRepository
+from fastapi import Depends, FastAPI, HTTPException, status
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
-from app.models.user import User
-from app.schemas.user import UserCreate, UserResponse
-from app.repositories.user_repository import UserRepository
 from app.api.auth import router as auth_router
+from app.api.dependencies import CurrentUser
+from app.database import get_db
+from app.models.user import User
+from app.repositories.incident_repository import IncidentRepository
+from app.repositories.user_repository import UserRepository
+from app.schemas.incident import IncidentCreate, IncidentResponse
+from app.schemas.user import UserCreate, UserResponse
+
 
 app = FastAPI(
     title="OpsLens",
     description="AI-powered backend incident investigation system",
-    version="0.3.0"
+    version="0.3.0",
 )
 
-Base.metadata.create_all(bind=engine)
 app.include_router(auth_router)
 
+
 @app.get("/")
-def root():
+def root() -> dict[str, str]:
     return {
         "message": "Welcome to OpsLens",
-        "status": "running"
+        "status": "running",
     }
 
 
 @app.get("/health")
-def health_check():
+def health_check() -> dict[str, str]:
     return {"status": "healthy"}
 
 
 @app.post(
     "/api/v1/incidents",
     response_model=IncidentResponse,
-    status_code=status.HTTP_201_CREATED
+    status_code=status.HTTP_201_CREATED,
 )
 def create_incident(
     incident: IncidentCreate,
-    db: Session = Depends(get_db)
-):
-    return IncidentRepository.create(db, incident)
+    current_user: CurrentUser,
+    db: Session = Depends(get_db),
+) -> IncidentResponse:
+    return IncidentRepository.create(
+        db,
+        incident,
+        current_user.id,
+    )
 
 
 @app.get(
     "/api/v1/incidents",
-    response_model=list[IncidentResponse]
+    response_model=list[IncidentResponse],
 )
-def get_incidents(db: Session = Depends(get_db)):
-    return IncidentRepository.get_all(db)
+def get_incidents(
+    current_user: CurrentUser,
+    db: Session = Depends(get_db),
+) -> list[IncidentResponse]:
+    return IncidentRepository.get_all(
+        db,
+        current_user.id,
+    )
 
 
 @app.get(
     "/api/v1/incidents/{incident_id}",
-    response_model=IncidentResponse
+    response_model=IncidentResponse,
 )
 def get_incident(
     incident_id: UUID,
-    db: Session = Depends(get_db)
-):
-    incident = IncidentRepository.get_by_id(db, incident_id)
+    current_user: CurrentUser,
+    db: Session = Depends(get_db),
+) -> IncidentResponse:
+    incident = IncidentRepository.get_by_id(
+        db,
+        incident_id,
+        current_user.id,
+    )
 
     if incident is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Incident not found"
+            detail="Incident not found",
         )
 
     return incident
@@ -77,22 +95,22 @@ def get_incident(
 @app.post(
     "/api/v1/auth/register",
     response_model=UserResponse,
-    status_code=status.HTTP_201_CREATED
+    status_code=status.HTTP_201_CREATED,
 )
 def register_user(
     user_data: UserCreate,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ) -> UserResponse:
 
     existing_user = UserRepository.get_by_email(
         db,
-        str(user_data.email)
+        str(user_data.email),
     )
 
     if existing_user is not None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="An account with this email already exists"
+            detail="An account with this email already exists",
         )
 
     try:
@@ -102,5 +120,5 @@ def register_user(
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="An account with this email already exists"
+            detail="An account with this email already exists",
         ) from None

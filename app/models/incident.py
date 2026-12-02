@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, JSON, String, Uuid
+from sqlalchemy import DateTime, ForeignKey, JSON, String, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base
@@ -14,43 +14,50 @@ class Incident(Base):
     id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True),
         primary_key=True,
-        default=uuid4
+        default=uuid4,
+    )
+
+    user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("users.id"),
+        nullable=False,
+        index=True,
     )
 
     title: Mapped[str] = mapped_column(
         String(150),
-        nullable=False
+        nullable=False,
     )
 
     description: Mapped[str] = mapped_column(
         String,
-        nullable=False
+        nullable=False,
     )
 
     service_name: Mapped[str] = mapped_column(
         String(100),
-        nullable=False
+        nullable=False,
     )
 
     severity: Mapped[str] = mapped_column(
         String(20),
-        nullable=False
+        nullable=False,
     )
 
     logs: Mapped[list[str]] = mapped_column(
         JSON,
         default=list,
-        nullable=False
+        nullable=False,
     )
 
     status: Mapped[str] = mapped_column(
         String(30),
         default="submitted",
-        nullable=False
+        nullable=False,
     )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
-        nullable=False
+        nullable=False,
     )
