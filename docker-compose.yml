@@ -1,0 +1,17 @@
+
+services:
+  db:
+    image: postgres:17
+    container_name: opslens-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: opslens
+      POSTGRES_PASSWORD: opslens_dev
+      POSTGRES_DB: opslens
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+volumes:
+  postgres_data:

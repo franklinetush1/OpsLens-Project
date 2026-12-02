@@ -1,0 +1,68 @@
+
+from fastapi import FastAPI, Depends, HTTPException, status
+from sqlalchemy.orm import Session
+from uuid import UUID
+
+from app.database import Base, engine, get_db
+from app.schemas.incident import IncidentCreate, IncidentResponse
+from app.repositories.incident_repository import IncidentRepository
+
+app = FastAPI(
+    title="OpsLens",
+    description="AI-powered backend incident investigation system",
+    version="0.3.0"
+)
+
+Base.metadata.create_all(bind=engine)
+
+
+@app.get("/")
+def root():
+    return {
+        "message": "Welcome to OpsLens",
+        "status": "running"
+    }
+
+
+@app.get("/health")
+def health_check():
+    return {"status": "healthy"}
+
+
+@app.post(
+    "/api/v1/incidents",
+    response_model=IncidentResponse,
+    status_code=status.HTTP_201_CREATED
+)
+def create_incident(
+    incident: IncidentCreate,
+    db: Session = Depends(get_db)
+):
+    return IncidentRepository.create(db, incident)
+
+
+@app.get(
+    "/api/v1/incidents",
+    response_model=list[IncidentResponse]
+)
+def get_incidents(db: Session = Depends(get_db)):
+    return IncidentRepository.get_all(db)
+
+
+@app.get(
+    "/api/v1/incidents/{incident_id}",
+    response_model=IncidentResponse
+)
+def get_incident(
+    incident_id: UUID,
+    db: Session = Depends(get_db)
+):
+    incident = IncidentRepository.get_by_id(db, incident_id)
+
+    if incident is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Incident not found"
+        )
+
+    return incident
