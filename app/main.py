@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from app.models.user import User
 from app.schemas.user import UserCreate, UserResponse
 from app.repositories.user_repository import UserRepository
+from app.api.auth import router as auth_router
 
 app = FastAPI(
     title="OpsLens",
@@ -19,7 +20,7 @@ app = FastAPI(
 )
 
 Base.metadata.create_all(bind=engine)
-
+app.include_router(auth_router)
 
 @app.get("/")
 def root():
