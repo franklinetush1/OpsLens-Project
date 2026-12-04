@@ -57,9 +57,14 @@ class Incident(Base):
     )
 
     investigation_result: Mapped[dict[str, object] | None] = mapped_column(
-    JSON,
-    nullable=True,
-)
+        JSON,
+        nullable=True,
+    )
+
+    occurred_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

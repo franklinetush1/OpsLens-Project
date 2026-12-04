@@ -10,6 +10,8 @@ from app.repositories.incident_repository import IncidentRepository
 from app.services import investigation_service
 from app.services.investigation_service import analyze_incident
 from app.schemas.incident import InvestigationResult
+from datetime import datetime,timezone
+from app.services.investigation_service import _get_incident_time
 
 def test_detects_hikari_connection_pool_exhaustion() -> None:
     incident = Incident(
@@ -220,4 +222,49 @@ def test_investigation_does_not_access_another_users_incident(
     assert incident.status == "submitted"
     assert incident.investigation_result is None
 
+def test_uses_occurred_at_for_incident_time() -> None:
+    expected_time = datetime(
+        2026,
+        12,
+        3,
+        18,
+        30,
+        tzinfo=timezone.utc,
+    )
 
+    incident = Incident(
+        user_id=uuid4(),
+        title="Connection failure",
+        description="Unable to acquire database connection",
+        service_name="payment-service",
+        severity="high",
+        logs=[],
+        occurred_at=expected_time,
+    )
+
+    incident_time, source = _get_incident_time(incident)
+
+    assert incident_time == expected_time
+    assert source == "occurred_at"
+
+
+def test_falls_back_to_created_at() -> None:
+    created_time = datetime(
+        2026, 12, 3, 17, 0,
+        tzinfo=timezone.utc,
+    )
+
+    incident = Incident(
+        user_id=uuid4(),
+        title="Connection failure",
+        description="Unable to acquire database connection",
+        service_name="payment-service",
+        severity="high",
+        logs=[],
+        created_at=created_time,
+    )
+
+    incident_time, source = _get_incident_time(incident)
+
+    assert incident_time == created_time
+    assert source == "created_at (estimated occurrence time)"

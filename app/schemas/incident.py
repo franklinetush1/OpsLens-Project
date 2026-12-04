@@ -1,8 +1,14 @@
 
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+)
 
 
 class IncidentCreate(BaseModel):
@@ -11,6 +17,19 @@ class IncidentCreate(BaseModel):
     service_name: str = Field(min_length=2, max_length=100)
     severity: str = Field(pattern="^(low|medium|high|critical)$")
     logs: list[str] = Field(default_factory=list)
+    occurred_at: datetime | None = None
+
+    @field_validator("occurred_at")
+    @classmethod
+    def validate_occurred_at_timezone(
+        cls,
+        value: datetime | None,
+    ) -> datetime | None:
+        if value is not None and value.utcoffset() is None:
+            raise ValueError("occurred_at must include a timezone.")
+
+        return value
+
 
 class InvestigationSource(BaseModel):
     source_id: str
@@ -20,11 +39,44 @@ class InvestigationSource(BaseModel):
     chunk_id: str
     distance: float = Field(ge=0.0)
 
+
+class InvestigationObservation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    observation_id: str = Field(min_length=1)
+    observation: str = Field(min_length=1)
+    source_type: Literal["log", "metric", "knowledge_document"]
+    source_reference: str = Field(min_length=1)
+
+
+class InvestigationHypothesis(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    description: str = Field(min_length=1)
+    confidence: float = Field(ge=0.0, le=1.0)
+    supporting_observations: list[str] = Field(
+        default_factory=list
+    )
+    limitations: list[str] = Field(default_factory=list)
+
+
 class InvestigationResult(BaseModel):
     root_cause: str
     confidence: float = Field(ge=0.0, le=1.0)
-    evidence: list[str]
-    recommendations: list[str]
+
+    # Existing field retained for backward compatibility.
+    evidence: list[str] = Field(default_factory=list)
+
+    # New structured reasoning fields.
+    observations: list[InvestigationObservation] = Field(
+        default_factory=list
+    )
+    analysis: list[str] = Field(default_factory=list)
+    hypotheses: list[InvestigationHypothesis] = Field(
+        default_factory=list
+    )
+
+    recommendations: list[str] = Field(default_factory=list)
     method: str = "rule_based_baseline"
     sources: list[InvestigationSource] = Field(default_factory=list)
     missing_information: list[str] = Field(default_factory=list)
@@ -41,4 +93,5 @@ class IncidentResponse(BaseModel):
     logs: list[str]
     status: str
     investigation_result: InvestigationResult | None = None
+    occurred_at: datetime | None = None
     created_at: datetime

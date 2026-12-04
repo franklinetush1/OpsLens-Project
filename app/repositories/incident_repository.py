@@ -24,6 +24,7 @@ class IncidentRepository:
             service_name=incident_data.service_name,
             severity=incident_data.severity,
             logs=incident_data.logs,
+            occurred_at=incident_data.occurred_at,
         )
 
         db.add(new_incident)

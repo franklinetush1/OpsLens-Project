@@ -1,5 +1,6 @@
 
 import logging
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from uuid import UUID
@@ -17,11 +18,17 @@ from app.schemas.incident import (
 from app.services.embedding_service import EmbeddingService
 from app.services.llm_investigation_service import investigate_with_llm
 from app.services.llm_service import LLMService
+from app.services.metrics_investigation_service import (
+    MetricsInvestigationService,
+)
 from app.services.retrieval_service import KnowledgeRetrievalService
 from app.services.vector_store import VectorStore
 
 
 logger = logging.getLogger(__name__)
+
+METRIC_WINDOW_MINUTES = 15
+METRIC_SAMPLING_INTERVAL = "30s"
 
 
 @lru_cache(maxsize=1)
@@ -44,6 +51,29 @@ def get_llm_service() -> LLMService:
 
     load_dotenv()
     return LLMService.from_environment()
+
+
+def _get_incident_time(
+    incident: Incident,
+) -> tuple[datetime, str]:
+    """Return the incident timestamp and its source."""
+
+    if incident.occurred_at is not None:
+        incident_time = incident.occurred_at
+        timestamp_source = "occurred_at"
+    elif incident.created_at is not None:
+        incident_time = incident.created_at
+        timestamp_source = "created_at (estimated occurrence time)"
+    else:
+        raise ValueError(
+            "Incident has neither an occurrence timestamp "
+            "nor a creation timestamp."
+        )
+
+    if incident_time.tzinfo is None or incident_time.utcoffset() is None:
+        incident_time = incident_time.replace(tzinfo=timezone.utc)
+
+    return incident_time, timestamp_source
 
 
 def analyze_incident(incident: Incident) -> InvestigationResult:
@@ -100,7 +130,7 @@ def analyze_incident(incident: Incident) -> InvestigationResult:
 def analyze_incident_with_ai(
     incident: Incident,
 ) -> InvestigationResult:
-    """Investigate an incident using retrieved knowledge and an LLM."""
+    """Investigate an incident using historical metrics, RAG and an LLM."""
 
     retrieval_service = get_retrieval_service()
     llm_service = get_llm_service()
@@ -118,10 +148,39 @@ def analyze_incident_with_ai(
         limit=3,
     )
 
+    incident_time, timestamp_source = _get_incident_time(incident)
+
+    window_start = incident_time - timedelta(
+        minutes=METRIC_WINDOW_MINUTES
+    )
+    window_end = incident_time + timedelta(
+        minutes=METRIC_WINDOW_MINUTES
+    )
+
+    metric_results = MetricsInvestigationService().investigate_range(
+        start=window_start,
+        end=window_end,
+        step=METRIC_SAMPLING_INTERVAL,
+    )
+
+    incident_time_context = (
+        f"Incident timestamp: {incident_time.isoformat()}. "
+        f"Timestamp source: {timestamp_source}. "
+        f"Historical metric window: {window_start.isoformat()} "
+        f"to {window_end.isoformat()}. "
+        f"Sampling interval: {METRIC_SAMPLING_INTERVAL}. "
+        "Metric observations are historical samples. "
+        "Consider their timestamps when evaluating whether "
+        "a metric change occurred before, during or after "
+        "the incident."
+    )
+
     llm_result = investigate_with_llm(
         incident=incident,
         retrieved_chunks=retrieved_chunks,
         llm_service=llm_service,
+        metrics=metric_results,
+        incident_time_context=incident_time_context,
     )
 
     cited_chunk_ids = set(llm_result.cited_chunk_ids)
@@ -143,6 +202,15 @@ def analyze_incident_with_ai(
         root_cause=llm_result.root_cause,
         confidence=llm_result.confidence,
         evidence=llm_result.evidence,
+        observations=[
+            observation.model_dump()
+            for observation in llm_result.observations
+        ],
+        analysis=llm_result.analysis,
+        hypotheses=[
+            hypothesis.model_dump()
+            for hypothesis in llm_result.hypotheses
+        ],
         recommendations=llm_result.recommendations,
         method="llm_rag",
         sources=sources,

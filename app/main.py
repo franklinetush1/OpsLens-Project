@@ -1,20 +1,25 @@
 
 from uuid import UUID
 
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import (
+    BackgroundTasks,
+    Depends,
+    FastAPI,
+    HTTPException,
+    status,
+)
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.auth import router as auth_router
 from app.api.dependencies import CurrentUser
 from app.database import get_db
-from app.models.user import User
 from app.repositories.incident_repository import IncidentRepository
 from app.repositories.user_repository import UserRepository
 from app.schemas.incident import IncidentCreate, IncidentResponse
 from app.schemas.user import UserCreate, UserResponse
-from fastapi import BackgroundTasks
 from app.services.investigation_service import investigate_incident
+
 
 app = FastAPI(
     title="OpsLens",
@@ -36,7 +41,6 @@ def root() -> dict[str, str]:
 @app.get("/health")
 def health_check() -> dict[str, str]:
     return {"status": "healthy"}
-
 
 
 @app.post(
@@ -63,7 +67,6 @@ def create_incident(
     )
 
     return new_incident
-
 
 
 @app.get(
@@ -115,7 +118,6 @@ def register_user(
     user_data: UserCreate,
     db: Session = Depends(get_db),
 ) -> UserResponse:
-
     existing_user = UserRepository.get_by_email(
         db,
         str(user_data.email),

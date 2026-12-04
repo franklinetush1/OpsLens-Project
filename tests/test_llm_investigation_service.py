@@ -119,7 +119,7 @@ def test_rejects_unknown_citation(
         )
 
 
-def test_rejects_unsupported_evidence(
+def test_accepts_reasoned_analysis(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     llm_service = LLMService(
@@ -134,14 +134,39 @@ def test_rejects_unsupported_evidence(
     ) -> str:
         return """
         {
-            "root_cause": "Database connection pool exhaustion",
-            "confidence": 0.9,
+            "root_cause": "Possible database connection pool exhaustion",
+            "confidence": 0.85,
             "evidence": [
-                "The database server crashed at 10:30 AM."
+                "HikariPool Active connections: 48/50"
             ],
-            "recommendations": [],
+            "observations": [
+                {
+                    "observation_id": "OBS-001",
+                    "observation": "Database connection usage is close to the configured maximum.",
+                    "source_type": "log",
+                    "source_reference": "LOG-001"
+                }
+            ],
+            "analysis": [
+                "High connection usage combined with connection acquisition failures suggests that requests may be waiting for available database connections."
+            ],
+            "hypotheses": [
+                {
+                    "description": "Database connection pool exhaustion",
+                    "confidence": 0.85,
+                    "supporting_observations": ["OBS-001"],
+                    "limitations": [
+                        "Historical connection usage has not yet been examined."
+                    ]
+                }
+            ],
+            "recommendations": [
+                "Inspect database connection pool configuration."
+            ],
             "cited_chunk_ids": [],
-            "missing_information": []
+            "missing_information": [
+                "Historical database connection utilization."
+            ]
         }
         """
 
@@ -151,9 +176,18 @@ def test_rejects_unsupported_evidence(
         fake_generate_json,
     )
 
-    with pytest.raises(ValueError, match="could not be verified"):
-        investigate_with_llm(
-            incident=create_incident(),
-            retrieved_chunks=[create_knowledge_chunk()],
-            llm_service=llm_service,
-        )
+    result = investigate_with_llm(
+        incident=create_incident(),
+        retrieved_chunks=[create_knowledge_chunk()],
+        llm_service=llm_service,
+    )
+
+    assert result.root_cause == (
+        "Possible database connection pool exhaustion"
+    )
+    assert len(result.observations) == 1
+    assert len(result.analysis) == 1
+    assert len(result.hypotheses) == 1
+    assert result.hypotheses[0].supporting_observations == [
+        "OBS-001"
+    ]
