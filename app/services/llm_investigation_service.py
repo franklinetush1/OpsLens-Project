@@ -8,11 +8,11 @@ from app.services.llm_response_parser import (
     parse_investigation_response,
 )
 from app.services.llm_service import LLMService
-
 from app.services.metrics_investigation_service import (
     MetricInvestigationResult,
     MetricRangeInvestigationResult,
 )
+
 
 SYSTEM_PROMPT = """
 You are OpsLens, an AI-powered backend incident investigator.
@@ -101,23 +101,23 @@ METRICS
 
 RECOMMENDATIONS
 
-19. Recommend practical investigation or remediation steps.
+24. Recommend practical investigation or remediation steps.
 
-20. Distinguish diagnostic actions from corrective actions.
+25. Distinguish diagnostic actions from corrective actions.
 
-21. Do not claim that a recommended action has already been
+26. Do not claim that a recommended action has already been
     executed.
 
-22. Prefer reversible, low-risk diagnostic steps before
+27. Prefer reversible, low-risk diagnostic steps before
     consequential remediation.
 
 CONFIDENCE
 
-23. Confidence is an estimate of how strongly the available
+28. Confidence is an estimate of how strongly the available
     observations support the leading explanation. It is not a
     statistically calibrated probability.
 
-24. Reduce confidence when important evidence is missing,
+29. Reduce confidence when important evidence is missing,
     contradictory or based only on historical similarity.
 
 OUTPUT
@@ -197,45 +197,62 @@ def investigate_with_llm(
         observations: list[dict[str, object]] = []
 
         for observation in metric_result["observations"]:
-            timestamp = observation["timestamp"].isoformat()
+            if "samples" in observation:
+                samples = observation["samples"]
+            else:
+                samples = [
+                    {
+                        "value": observation["value"],
+                        "timestamp": observation["timestamp"],
+                    }
+                ]
 
-            evidence = _format_metric_evidence(
-                metric_name=metric_result["name"],
-                description=metric_result["description"],
-                query=observation["query"],
-                value=observation["value"],
-                timestamp=timestamp,
-            )
+            for sample in samples:
+                timestamp = sample["timestamp"].isoformat()
+                value = sample["value"]
 
-            source_reference = f"METRIC-{metric_index:03d}"
-            metric_index += 1
+                evidence = _format_metric_evidence(
+                    metric_name=metric_result["name"],
+                    description=metric_result["description"],
+                    query=observation["query"],
+                    value=value,
+                    timestamp=timestamp,
+                )
 
-            metric_sources.append(
-                {
-                    "source_reference": source_reference,
-                    "content": evidence,
-                }
-            )
+                source_reference = f"METRIC-{metric_index:03d}"
+                metric_index += 1
 
-            observations.append(
-                {
-                    "source_reference": source_reference,
-                    "metric": observation["metric"],
-                    "value": observation["value"],
-                    "timestamp": timestamp,
-                    "query": observation["query"],
-                    "verifiable_evidence": evidence,
-                }
-            )
+                metric_sources.append(
+                    {
+                        "source_reference": source_reference,
+                        "content": evidence,
+                    }
+                )
 
-        metric_data.append(
-            {
-                "name": metric_result["name"],
-                "description": metric_result["description"],
-                "observations": observations,
-                "error": metric_result["error"],
-            }
-        )
+                observations.append(
+                    {
+                        "source_reference": source_reference,
+                        "metric": observation["metric"],
+                        "value": value,
+                        "timestamp": timestamp,
+                        "query": observation["query"],
+                        "verifiable_evidence": evidence,
+                    }
+                )
+
+        metric_entry: dict[str, object] = {
+            "name": metric_result["name"],
+            "description": metric_result["description"],
+            "observations": observations,
+            "error": metric_result["error"],
+        }
+
+        if "start" in metric_result:
+            metric_entry["start"] = metric_result["start"].isoformat()
+            metric_entry["end"] = metric_result["end"].isoformat()
+            metric_entry["step"] = metric_result["step"]
+
+        metric_data.append(metric_entry)
 
     knowledge_data = [
         {
@@ -259,14 +276,14 @@ def investigate_with_llm(
     }
 
     user_prompt = json.dumps(
-    {
-        "incident": incident_data,
-        "incident_time_context": incident_time_context,
-        "retrieved_knowledge": knowledge_data,
-        "metrics": metric_data,
-    },
-    ensure_ascii=False,
-)
+        {
+            "incident": incident_data,
+            "incident_time_context": incident_time_context,
+            "retrieved_knowledge": knowledge_data,
+            "metrics": metric_data,
+        },
+        ensure_ascii=False,
+    )
 
     response_text = llm_service.generate_json(
         system_prompt=SYSTEM_PROMPT,

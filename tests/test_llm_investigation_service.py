@@ -7,6 +7,12 @@ from app.services.llm_investigation_service import (
     investigate_with_llm,
 )
 from app.services.llm_service import LLMService
+import json
+from datetime import datetime, timezone
+
+from app.services.metrics_investigation_service import (
+    MetricRangeInvestigationResult,
+)
 
 
 def create_incident() -> Incident:
@@ -191,3 +197,184 @@ def test_accepts_reasoned_analysis(
     assert result.hypotheses[0].supporting_observations == [
         "OBS-001"
     ]
+
+
+
+def test_serializes_historical_metric_samples(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    llm_service = LLMService(
+        api_key="test-key",
+        base_url="https://example.com/v1",
+        model="test-model",
+    )
+
+    captured_prompt = ""
+
+    def fake_generate_json(
+        system_prompt: str,
+        user_prompt: str,
+    ) -> str:
+        nonlocal captured_prompt
+        captured_prompt = user_prompt
+
+        return """
+        {
+            "root_cause": "Database connection pool exhaustion",
+            "confidence": 0.85,
+            "evidence": [],
+            "observations": [],
+            "analysis": [],
+            "hypotheses": [],
+            "recommendations": [],
+            "cited_chunk_ids": [],
+            "missing_information": []
+        }
+        """
+
+    monkeypatch.setattr(
+        llm_service,
+        "generate_json",
+        fake_generate_json,
+    )
+
+    incident_time = datetime(
+        2026, 12, 3, 18, 30, tzinfo=timezone.utc
+    )
+
+    historical_metrics: list[MetricRangeInvestigationResult] = [
+        {
+            "name": "database_used_connections",
+            "description": "Number of database connections currently in use.",
+            "observations": [
+                {
+                    "query": 'sum(db_client_connections_usage{state="used"})',
+                    "metric": {"service_name": "payment-service"},
+                    "samples": [
+                        {
+                            "value": 48.0,
+                            "timestamp": incident_time,
+                        },
+                        {
+                            "value": 0.0,
+                            "timestamp": datetime(
+                                2026, 12, 3, 18, 30, 30,
+                                tzinfo=timezone.utc,
+                            ),
+                        },
+                    ],
+                }
+            ],
+            "error": None,
+            "start": datetime(
+                2026, 12, 3, 18, 15, tzinfo=timezone.utc
+            ),
+            "end": datetime(
+                2026, 12, 3, 18, 45, tzinfo=timezone.utc
+            ),
+            "step": "30s",
+        }
+    ]
+
+    investigate_with_llm(
+        incident=create_incident(),
+        retrieved_chunks=[create_knowledge_chunk()],
+        llm_service=llm_service,
+        metrics=historical_metrics,
+        incident_time_context="Historical window around incident.",
+    )
+
+    prompt_data = json.loads(captured_prompt)
+
+    metric = prompt_data["metrics"][0]
+
+    assert len(metric["observations"]) == 2
+
+    assert metric["observations"][0]["value"] == 48.0
+    assert metric["observations"][0]["source_reference"] == "METRIC-001"
+
+    assert metric["observations"][1]["value"] == 0.0
+    assert metric["observations"][1]["source_reference"] == "METRIC-002"
+
+    assert metric["observations"][0]["timestamp"] == (
+        incident_time.isoformat()
+    )
+
+    assert metric["start"] == (
+        "2026-12-03T18:15:00+00:00"
+    )
+    assert metric["end"] == (
+        "2026-12-03T18:45:00+00:00"
+    )
+    assert metric["step"] == "30s"
+
+
+def test_serializes_failed_metric_query(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    llm_service = LLMService(
+        api_key="test-key",
+        base_url="https://example.com/v1",
+        model="test-model",
+    )
+
+    captured_prompt = ""
+
+    def fake_generate_json(
+        system_prompt: str,
+        user_prompt: str,
+    ) -> str:
+        nonlocal captured_prompt
+        captured_prompt = user_prompt
+
+        return """
+        {
+            "root_cause": "Insufficient evidence",
+            "confidence": 0.2,
+            "evidence": [],
+            "observations": [],
+            "analysis": [],
+            "hypotheses": [],
+            "recommendations": [],
+            "cited_chunk_ids": [],
+            "missing_information": [
+                "Historical metric data unavailable."
+            ]
+        }
+        """
+
+    monkeypatch.setattr(
+        llm_service,
+        "generate_json",
+        fake_generate_json,
+    )
+
+    historical_metrics: list[MetricRangeInvestigationResult] = [
+        {
+            "name": "p95_latency",
+            "description": "95th percentile payment request duration.",
+            "observations": [],
+            "error": "Prometheus connection failed.",
+            "start": datetime(
+                2026, 12, 3, 18, 15, tzinfo=timezone.utc
+            ),
+            "end": datetime(
+                2026, 12, 3, 18, 45, tzinfo=timezone.utc
+            ),
+            "step": "30s",
+        }
+    ]
+
+    investigate_with_llm(
+        incident=create_incident(),
+        retrieved_chunks=[],
+        llm_service=llm_service,
+        metrics=historical_metrics,
+    )
+
+    prompt_data = json.loads(captured_prompt)
+
+    metric = prompt_data["metrics"][0]
+
+    assert metric["observations"] == []
+    assert metric["error"] == "Prometheus connection failed."
