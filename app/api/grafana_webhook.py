@@ -7,9 +7,12 @@ from fastapi import (
     APIRouter,
     BackgroundTasks,
     Depends,
-    Header,
     HTTPException,
     status,
+)
+from fastapi.security import (
+    HTTPAuthorizationCredentials,
+    HTTPBearer,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -32,6 +35,11 @@ router = APIRouter(
     tags=["webhooks"],
 )
 
+grafana_bearer_scheme = HTTPBearer(
+    scheme_name="GrafanaBearer",
+    auto_error=False,
+)
+
 
 def get_grafana_owner_id() -> UUID:
     configured_user_id = os.getenv("GRAFANA_USER_ID")
@@ -51,7 +59,9 @@ def get_grafana_owner_id() -> UUID:
         ) from None
 
 
-def validate_grafana_secret(authorization: str | None) -> None:
+def validate_grafana_secret(
+    credentials: HTTPAuthorizationCredentials | None,
+) -> None:
     expected_secret = os.getenv("GRAFANA_WEBHOOK_SECRET")
 
     if not expected_secret:
@@ -60,18 +70,20 @@ def validate_grafana_secret(authorization: str | None) -> None:
             detail="Grafana webhook authentication is not configured.",
         )
 
-    if authorization is None or not authorization.startswith("Bearer "):
+    if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid webhook credentials.",
+            headers={"WWW-Authenticate": "Bearer"},
         )
 
-    provided_secret = authorization.removeprefix("Bearer ")
+    provided_secret = credentials.credentials
 
     if not secrets.compare_digest(provided_secret, expected_secret):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid webhook credentials.",
+            headers={"WWW-Authenticate": "Bearer"},
         )
 
 
@@ -80,6 +92,7 @@ def build_incident_data(alert: GrafanaAlert) -> IncidentCreate:
     annotations = alert.annotations
 
     alert_name = labels.get("alertname", "Grafana alert")
+
     service_name = (
         labels.get("service")
         or labels.get("service_name")
@@ -93,14 +106,23 @@ def build_incident_data(alert: GrafanaAlert) -> IncidentCreate:
         severity_label = "medium"
 
     summary = annotations.get("summary", alert_name)
+
     description = annotations.get(
         "description",
         annotations.get("summary", alert_name),
     )
 
+    title = summary if len(summary) >= 5 else f"Alert: {summary}"
+
+    incident_description = (
+        description
+        if len(description) >= 10
+        else f"Grafana alert {alert_name}: {description}"
+    )
+
     return IncidentCreate(
-        title=summary[:150],
-        description=description,
+        title=title[:150],
+        description=incident_description,
         service_name=service_name[:100],
         severity=severity_label,
         logs=[],
@@ -116,9 +138,11 @@ def receive_grafana_webhook(
     payload: GrafanaWebhookPayload,
     background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
-    authorization: str | None = Header(default=None),
+    credentials: HTTPAuthorizationCredentials | None = Depends(
+        grafana_bearer_scheme
+    ),
 ) -> GrafanaWebhookResponse:
-    validate_grafana_secret(authorization)
+    validate_grafana_secret(credentials)
 
     owner_id = get_grafana_owner_id()
 
@@ -173,9 +197,8 @@ def receive_grafana_webhook(
                 user_id=owner_id,
                 grafana_fingerprint=alert.fingerprint,
             )
+
         except IntegrityError:
-            # Another webhook request may have created this fingerprint
-            # after our initial lookup.
             db.rollback()
 
             existing_incident = (

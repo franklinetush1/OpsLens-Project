@@ -1,5 +1,6 @@
 
 from uuid import UUID
+from dotenv import load_dotenv
 
 from fastapi import (
     BackgroundTasks,
@@ -21,6 +22,7 @@ from app.schemas.user import UserCreate, UserResponse
 from app.services.investigation_service import investigate_incident
 from app.api.grafana_webhook import router as grafana_webhook_router
 
+load_dotenv()
 
 app = FastAPI(
     title="OpsLens",

@@ -1,3 +1,4 @@
+
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, status
@@ -10,18 +11,21 @@ from app.models.user import User
 from app.repositories.user_repository import UserRepository
 
 
-bearer_scheme = HTTPBearer()
+jwt_bearer_scheme = HTTPBearer(
+    scheme_name="JWTBearer",
+)
 
 DatabaseSession = Annotated[Session, Depends(get_db)]
 
 BearerCredentials = Annotated[
     HTTPAuthorizationCredentials,
-    Depends(bearer_scheme)
+    Depends(jwt_bearer_scheme),
 ]
+
 
 def get_current_user(
     credentials: BearerCredentials,
-    db: DatabaseSession
+    db: DatabaseSession,
 ) -> User:
     token = credentials.credentials
     user_id = decode_access_token(token)
@@ -30,7 +34,7 @@ def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired authentication token",
-            headers={"WWW-Authenticate": "Bearer"}
+            headers={"WWW-Authenticate": "Bearer"},
         )
 
     user = UserRepository.get_by_id(db, user_id)
@@ -39,7 +43,7 @@ def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User not found",
-            headers={"WWW-Authenticate": "Bearer"}
+            headers={"WWW-Authenticate": "Bearer"},
         )
 
     return user

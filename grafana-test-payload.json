@@ -1,0 +1,21 @@
+{
+  "receiver": "opslens",
+  "status": "firing",
+  "alerts": [
+    {
+      "status": "firing",
+      "labels": {
+        "alertname": "PaymentServiceHighErrorRate",
+        "service": "payment-service",
+        "severity": "high"
+      },
+      "annotations": {
+        "summary": "High payment service error rate",
+        "description": "The payment service is experiencing an elevated HTTP 5xx error rate."
+      },
+      "startsAt": "2026-12-05T10:00:00Z",
+      "endsAt": "0001-01-01T00:00:00Z",
+      "fingerprint": "opslens-test-fingerprint-001"
+    }
+  ]
+}

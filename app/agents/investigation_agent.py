@@ -3,6 +3,9 @@ import json
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from pydantic import ValidationError
+
+from app.agents.schemas import AgentDecision
 from app.schemas.knowledge import RetrievedKnowledgeChunk
 from app.services.llm_service import LLMService
 from app.services.metrics_investigation_service import (
@@ -11,10 +14,9 @@ from app.services.metrics_investigation_service import (
 from app.tools.tool_registry import InvestigationToolRegistry
 from app.tools.tool_result import ToolExecutionResult
 
-from app.agents.schemas import AgentDecision
-
 
 MAX_TOOL_CALLS = 3
+MAX_INVALID_DECISIONS = 2
 
 
 SYSTEM_PROMPT = """
@@ -27,28 +29,73 @@ using the approved investigation tools.
 You do not diagnose the final root cause. A separate investigator
 will analyse the evidence you collect.
 
-Available actions:
+AVAILABLE ACTIONS:
 
 1. tool_call:
    Request execution of one available investigation tool.
+
 2. finish:
    Stop evidence collection.
 
-Rules:
+MANDATORY OUTPUT FORMAT:
+
+You MUST return exactly one JSON object using this structure.
+
+For a tool call:
+
+{
+    "action": "tool_call",
+    "tool_name": "inspect_incident_metrics",
+    "arguments": {
+        "start": "2026-12-05T09:45:00Z",
+        "end": "2026-12-05T10:15:00Z",
+        "step": "30s"
+    }
+}
+
+For knowledge retrieval:
+
+{
+    "action": "tool_call",
+    "tool_name": "search_knowledge_base",
+    "arguments": {
+        "query": "database connection pool exhaustion",
+        "limit": 3
+    }
+}
+
+To finish:
+
+{
+    "action": "finish",
+    "tool_name": null,
+    "arguments": {}
+}
+
+STRICT OUTPUT RULES:
+
+- Always include the action field.
+- For tool_call, include tool_name and arguments.
+- For finish, use action="finish", tool_name=null,
+  and arguments={}.
+- Never use a nested tool_call object.
+- Never return a different JSON structure.
+- Never include Markdown code fences.
+- Never include explanations outside the JSON object.
+
+INVESTIGATION RULES:
 
 - Only call tools listed in the available tools section.
 - Never invent tool names or arguments.
-- Use the incident details to determine which evidence is relevant.
 - Inspect historical metrics around the incident occurrence time.
 - Search the knowledge base for relevant runbooks and previous incidents.
 - Do not repeat a tool call with identical arguments.
 - Review previous tool results before deciding what to investigate next.
+- Prefer collecting both metrics and knowledge evidence when relevant.
 - Stop when sufficient evidence has been collected or no useful
   additional investigation is possible.
 - Never recommend or execute remediation actions.
 - Never claim that a tool succeeded unless its result is provided.
-
-Return exactly one JSON object matching the supplied decision schema.
 """
 
 
@@ -109,6 +156,7 @@ class InvestigationAgent:
 
         result = InvestigationAgentResult()
         executed_calls: set[str] = set()
+        invalid_decisions = 0
 
         available_tools = self._tool_registry.get_available_tools()
 
@@ -129,9 +177,41 @@ class InvestigationAgent:
                 user_prompt=user_prompt,
             )
 
-            decision = AgentDecision.model_validate_json(
-                raw_decision
-            )
+            try:
+                decision = AgentDecision.model_validate_json(
+                    raw_decision
+                )
+
+            except ValidationError as error:
+                invalid_decisions += 1
+
+                error_message = str(error)
+
+                result.tool_history.append(
+                    {
+                        "action": "invalid_decision",
+                        "error": error_message,
+                    }
+                )
+
+                conversation_context.append(
+                    {
+                        "action": "invalid_decision",
+                        "error": error_message,
+                        "instruction": (
+                            "Your previous response did not match "
+                            "the required AgentDecision JSON schema. "
+                            "Return the exact required structure."
+                        ),
+                    }
+                )
+
+                if invalid_decisions >= MAX_INVALID_DECISIONS:
+                    break
+
+                continue
+
+            invalid_decisions = 0
 
             if decision.action == "finish":
                 result.completed = True
@@ -282,7 +362,9 @@ class InvestigationAgent:
                 "",
                 "DECISION INSTRUCTIONS",
                 "Choose one useful approved tool call or finish.",
+                "Prefer inspecting metrics and searching the knowledge "
+                "base when both are relevant.",
                 "Do not repeat an identical tool call.",
-                "Return a JSON decision.",
+                "Follow the exact AgentDecision JSON schema.",
             ]
         )
