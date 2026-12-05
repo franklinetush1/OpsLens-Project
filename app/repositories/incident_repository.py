@@ -15,6 +15,7 @@ class IncidentRepository:
         db: Session,
         incident_data: IncidentCreate,
         user_id: UUID,
+        grafana_fingerprint: str | None = None,
     ) -> Incident:
 
         new_incident = Incident(
@@ -25,6 +26,7 @@ class IncidentRepository:
             severity=incident_data.severity,
             logs=incident_data.logs,
             occurred_at=incident_data.occurred_at,
+            grafana_fingerprint=grafana_fingerprint,
         )
 
         db.add(new_incident)
@@ -57,6 +59,18 @@ class IncidentRepository:
         statement = select(Incident).where(
             Incident.id == incident_id,
             Incident.user_id == user_id,
+        )
+
+        return db.scalar(statement)
+
+    @staticmethod
+    def get_by_grafana_fingerprint(
+        db: Session,
+        fingerprint: str,
+    ) -> Incident | None:
+
+        statement = select(Incident).where(
+            Incident.grafana_fingerprint == fingerprint,
         )
 
         return db.scalar(statement)

@@ -8,6 +8,7 @@ from uuid import UUID
 from dotenv import load_dotenv
 from sqlalchemy.orm import Session
 
+from app.agents.investigation_agent import InvestigationAgent
 from app.database import SessionLocal
 from app.models.incident import Incident
 from app.repositories.incident_repository import IncidentRepository
@@ -23,6 +24,8 @@ from app.services.metrics_investigation_service import (
 )
 from app.services.retrieval_service import KnowledgeRetrievalService
 from app.services.vector_store import VectorStore
+from app.tools.investigation_tools import InvestigationTools
+from app.tools.tool_registry import InvestigationToolRegistry
 
 
 logger = logging.getLogger(__name__)
@@ -130,23 +133,11 @@ def analyze_incident(incident: Incident) -> InvestigationResult:
 def analyze_incident_with_ai(
     incident: Incident,
 ) -> InvestigationResult:
-    """Investigate an incident using historical metrics, RAG and an LLM."""
+    """Investigate an incident using an agent, RAG and an LLM."""
 
     retrieval_service = get_retrieval_service()
     llm_service = get_llm_service()
-
-    query = "\n".join(
-        [
-            incident.title,
-            incident.description,
-            *incident.logs,
-        ]
-    )
-
-    retrieved_chunks = retrieval_service.retrieve(
-        query=query,
-        limit=3,
-    )
+    metrics_service = MetricsInvestigationService()
 
     incident_time, timestamp_source = _get_incident_time(incident)
 
@@ -157,10 +148,15 @@ def analyze_incident_with_ai(
         minutes=METRIC_WINDOW_MINUTES
     )
 
-    metric_results = MetricsInvestigationService().investigate_range(
-        start=window_start,
-        end=window_end,
-        step=METRIC_SAMPLING_INTERVAL,
+    incident_context = "\n".join(
+        [
+            f"Incident title: {incident.title}",
+            f"Description: {incident.description}",
+            f"Service: {incident.service_name}",
+            f"Severity: {incident.severity}",
+            "Logs:",
+            *incident.logs,
+        ]
     )
 
     incident_time_context = (
@@ -175,11 +171,32 @@ def analyze_incident_with_ai(
         "the incident."
     )
 
+    investigation_tools = InvestigationTools(
+        metrics_service=metrics_service,
+        retrieval_service=retrieval_service,
+    )
+
+    tool_registry = InvestigationToolRegistry(
+        tools=investigation_tools,
+    )
+
+    agent = InvestigationAgent(
+        llm_service=llm_service,
+        tool_registry=tool_registry,
+    )
+
+    agent_result = agent.investigate(
+        incident_context=incident_context,
+        start=window_start,
+        end=window_end,
+        step=METRIC_SAMPLING_INTERVAL,
+    )
+
     llm_result = investigate_with_llm(
         incident=incident,
-        retrieved_chunks=retrieved_chunks,
+        retrieved_chunks=agent_result.knowledge_chunks,
         llm_service=llm_service,
-        metrics=metric_results,
+        metrics=agent_result.metrics,
         incident_time_context=incident_time_context,
     )
 
@@ -194,7 +211,7 @@ def analyze_incident_with_ai(
             chunk_id=chunk.chunk_id,
             distance=chunk.distance,
         )
-        for chunk in retrieved_chunks
+        for chunk in agent_result.knowledge_chunks
         if chunk.chunk_id in cited_chunk_ids
     ]
 
@@ -212,7 +229,7 @@ def analyze_incident_with_ai(
             for hypothesis in llm_result.hypotheses
         ],
         recommendations=llm_result.recommendations,
-        method="llm_rag",
+        method="llm_agent_rag",
         sources=sources,
         missing_information=llm_result.missing_information,
     )

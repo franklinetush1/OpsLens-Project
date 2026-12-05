@@ -307,6 +307,7 @@ def test_falls_back_to_created_at() -> None:
 # -------------------------------------------------------------------
 
 
+
 @pytest.mark.parametrize(
     ("occurred_at", "expected_source"),
     [
@@ -373,8 +374,26 @@ def test_ai_investigation_uses_incident_time_for_metrics(
             captured_range["start"] = start
             captured_range["end"] = end
             captured_range["step"] = step
-
             return []
+
+    fake_llm_service = LLMService(
+        api_key="test-key",
+        base_url="https://example.com/v1",
+        model="test-model",
+    )
+
+    def fake_generate_json(
+        system_prompt: str,
+        user_prompt: str,
+    ) -> str:
+        return (
+            '{"action": "tool_call", '
+            '"tool_name": "inspect_incident_metrics", '
+            '"arguments": {'
+            f'"start": "{captured_range.get("expected_start", "")}", '
+            f'"end": "{captured_range.get("expected_end", "")}", '
+            '"step": "30s"}}'
+        )
 
     def fake_investigate_with_llm(
         incident: Incident,
@@ -404,6 +423,13 @@ def test_ai_investigation_uses_incident_time_for_metrics(
             missing_information=[],
         )
 
+    expected_time = occurred_at or incident_time
+    expected_start = expected_time - timedelta(minutes=15)
+    expected_end = expected_time + timedelta(minutes=15)
+
+    captured_range["expected_start"] = expected_start.isoformat()
+    captured_range["expected_end"] = expected_end.isoformat()
+
     monkeypatch.setattr(
         investigation_service,
         "get_retrieval_service",
@@ -413,17 +439,19 @@ def test_ai_investigation_uses_incident_time_for_metrics(
     monkeypatch.setattr(
         investigation_service,
         "get_llm_service",
-        lambda: LLMService(
-            api_key="test-key",
-            base_url="https://example.com/v1",
-            model="test-model",
-        ),
+        lambda: fake_llm_service,
     )
 
     monkeypatch.setattr(
         investigation_service,
         "MetricsInvestigationService",
         FakeMetricsInvestigationService,
+    )
+
+    monkeypatch.setattr(
+        fake_llm_service,
+        "generate_json",
+        fake_generate_json,
     )
 
     monkeypatch.setattr(
@@ -436,14 +464,8 @@ def test_ai_investigation_uses_incident_time_for_metrics(
         incident
     )
 
-    expected_time = occurred_at or incident_time
-
-    assert captured_range["start"] == (
-        expected_time - timedelta(minutes=15)
-    )
-    assert captured_range["end"] == (
-        expected_time + timedelta(minutes=15)
-    )
+    assert captured_range["start"] == expected_start
+    assert captured_range["end"] == expected_end
     assert captured_range["step"] == "30s"
 
     assert captured_llm_arguments["metrics"] == []
@@ -454,7 +476,7 @@ def test_ai_investigation_uses_incident_time_for_metrics(
     assert expected_time.isoformat() in context
     assert expected_source in context
 
-    assert result.method == "llm_rag"
+    assert result.method == "llm_agent_rag"
     assert result.root_cause == (
         "Database connection pool exhaustion"
     )
