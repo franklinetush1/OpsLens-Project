@@ -21,6 +21,7 @@ from app.schemas.incident import IncidentCreate, IncidentResponse
 from app.schemas.user import UserCreate, UserResponse
 from app.services.investigation_service import investigate_incident
 from app.api.grafana_webhook import router as grafana_webhook_router
+from app.api.remediation import router as remediation_router
 
 load_dotenv()
 
@@ -32,6 +33,9 @@ app = FastAPI(
 
 app.include_router(auth_router)
 app.include_router(grafana_webhook_router)
+app.include_router(auth_router)
+app.include_router(grafana_webhook_router)
+app.include_router(remediation_router)
 
 @app.get("/")
 def root() -> dict[str, str]:

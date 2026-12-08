@@ -9,6 +9,7 @@ from app.database import Base, DATABASE_URL
 # Import models so their tables are registered in Base.metadata.
 import app.models.incident
 import app.models.user
+import app.models.remediation
 
 config = context.config
 
