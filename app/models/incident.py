@@ -11,7 +11,7 @@ from sqlalchemy import (
     Uuid,
 )
 from sqlalchemy.orm import Mapped, mapped_column
-
+from sqlalchemy import DateTime
 from app.database import Base
 
 
@@ -81,6 +81,16 @@ class Incident(Base):
 
     grafana_fingerprint: Mapped[str | None] = mapped_column(
         String(255),
+        nullable=True,
+    )
+
+    alert_status: Mapped[str | None] = mapped_column(
+        String(20),
+        nullable=True,
+    )
+
+    resolved_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
         nullable=True,
     )
 

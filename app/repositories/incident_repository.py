@@ -1,9 +1,7 @@
-
 from uuid import UUID
-
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-
+from datetime import datetime
 from app.models.incident import Incident
 from app.schemas.incident import IncidentCreate
 
@@ -16,6 +14,7 @@ class IncidentRepository:
         incident_data: IncidentCreate,
         user_id: UUID,
         grafana_fingerprint: str | None = None,
+        alert_status: str | None = None,
     ) -> Incident:
 
         new_incident = Incident(
@@ -27,6 +26,7 @@ class IncidentRepository:
             logs=incident_data.logs,
             occurred_at=incident_data.occurred_at,
             grafana_fingerprint=grafana_fingerprint,
+            alert_status=alert_status,
         )
 
         db.add(new_incident)
@@ -96,6 +96,30 @@ class IncidentRepository:
 
         incident.status = status
         incident.investigation_result = investigation_result
+
+        db.commit()
+        db.refresh(incident)
+
+        return incident
+
+    @staticmethod
+    def update_alert_lifecycle(
+        db: Session,
+        incident_id: UUID,
+        alert_status: str,
+        resolved_at: datetime | None = None,
+    ) -> Incident | None:
+        """Update the Grafana alert lifecycle without changing investigation status."""
+
+        incident = db.scalar(
+            select(Incident).where(Incident.id == incident_id)
+        )
+
+        if incident is None:
+            return None
+
+        incident.alert_status = alert_status
+        incident.resolved_at = resolved_at
 
         db.commit()
         db.refresh(incident)

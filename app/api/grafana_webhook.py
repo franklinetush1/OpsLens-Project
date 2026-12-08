@@ -165,15 +165,27 @@ def receive_grafana_webhook(
         )
 
         if alert.status == "resolved":
+            if existing_incident is None:
+                results.append(
+                    GrafanaAlertResult(
+                        fingerprint=alert.fingerprint,
+                        status="ignored",
+                    )
+                )
+                continue
+
+            IncidentRepository.update_alert_lifecycle(
+                db=db,
+                incident_id=existing_incident.id,
+                alert_status="resolved",
+                resolved_at=alert.endsAt,
+            )
+
             results.append(
                 GrafanaAlertResult(
                     fingerprint=alert.fingerprint,
-                    status="resolved" if existing_incident else "ignored",
-                    incident_id=(
-                        str(existing_incident.id)
-                        if existing_incident is not None
-                        else None
-                    ),
+                    status="resolved",
+                    incident_id=str(existing_incident.id),
                 )
             )
             continue
@@ -196,6 +208,7 @@ def receive_grafana_webhook(
                 incident_data=incident_data,
                 user_id=owner_id,
                 grafana_fingerprint=alert.fingerprint,
+                alert_status="firing",
             )
 
         except IntegrityError:
