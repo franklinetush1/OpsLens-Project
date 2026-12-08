@@ -4,14 +4,12 @@ import json
 from app.models.incident import Incident
 from app.schemas.knowledge import RetrievedKnowledgeChunk
 from app.schemas.llm import LLMInvestigationResponse
-from app.services.llm_response_parser import (
-    parse_investigation_response,
-)
 from app.services.llm_service import LLMService
 from app.services.metrics_investigation_service import (
     MetricInvestigationResult,
     MetricRangeInvestigationResult,
 )
+from app.schemas.llm import LLMInvestigationResponse
 
 
 SYSTEM_PROMPT = """
@@ -254,6 +252,8 @@ def investigate_with_llm(
 
         metric_data.append(metric_entry)
 
+    knowledge_chunks_for_llm = retrieved_chunks[:2]
+
     knowledge_data = [
         {
             "chunk_id": chunk.chunk_id,
@@ -262,9 +262,9 @@ def investigate_with_llm(
             "document_type": chunk.document_type,
             "service": chunk.service,
             "category": chunk.category,
-            "content": chunk.content,
+            "content": chunk.content[:1500],
         }
-        for chunk in retrieved_chunks
+        for chunk in knowledge_chunks_for_llm
     ]
 
     incident_data = {
@@ -285,12 +285,11 @@ def investigate_with_llm(
         ensure_ascii=False,
     )
 
-    response_text = llm_service.generate_json(
+    result = llm_service.generate_structured(
         system_prompt=SYSTEM_PROMPT,
         user_prompt=user_prompt,
+        response_model=LLMInvestigationResponse,
     )
-
-    result = parse_investigation_response(response_text)
 
     # Validate source references and their declared types.
     valid_sources: dict[str, str] = {
@@ -370,7 +369,7 @@ def investigate_with_llm(
 
     # Validate retrieved knowledge citations.
     available_chunk_ids = {
-        chunk.chunk_id for chunk in retrieved_chunks
+        chunk.chunk_id for chunk in knowledge_chunks_for_llm
     }
 
     invalid_citations = (

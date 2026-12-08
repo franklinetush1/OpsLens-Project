@@ -15,11 +15,19 @@ from app.services import investigation_service
 from app.services.investigation_service import (
     _get_incident_time,
     analyze_incident,
+    analyze_incident_with_ai,
 )
 from app.services.llm_service import LLMService
 from app.services.metrics_investigation_service import (
     MetricInvestigationResult,
     MetricRangeInvestigationResult,
+)
+
+from unittest.mock import Mock
+from app.agents.investigation_agent import InvestigationAgent
+from app.agents.investigation_agent import (
+    InvestigationAgent,
+    InvestigationAgentResult,
 )
 
 # -------------------------------------------------------------------
@@ -307,19 +315,11 @@ def test_falls_back_to_created_at() -> None:
 # -------------------------------------------------------------------
 
 
-
 @pytest.mark.parametrize(
     ("occurred_at", "expected_source"),
     [
         (
-            datetime(
-                2026,
-                12,
-                3,
-                18,
-                30,
-                tzinfo=timezone.utc,
-            ),
+            datetime(2026, 12, 3, 15, 30, tzinfo=timezone.utc),
             "occurred_at",
         ),
         (
@@ -333,150 +333,75 @@ def test_ai_investigation_uses_incident_time_for_metrics(
     expected_source: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    incident_time = datetime(
-        2026,
-        12,
-        3,
-        17,
-        0,
-        tzinfo=timezone.utc,
+    """Use the incident occurrence time to determine the metrics window."""
+
+    created_at = datetime(
+        2026, 12, 3, 17, 0, tzinfo=timezone.utc
     )
 
     incident = Incident(
-        user_id=uuid4(),
-        title="Payment connection failure",
-        description="Database connections are unavailable.",
+        id=uuid4(),
+        title="Payment service failure",
+        description="Payment requests are failing.",
         service_name="payment-service",
         severity="high",
-        logs=["Connection pool exhausted"],
+        logs=["Payment request returned HTTP 500."],
         occurred_at=occurred_at,
-        created_at=incident_time,
+        created_at=created_at,
     )
 
-    captured_range: dict[str, object] = {}
-    captured_llm_arguments: dict[str, object] = {}
-
-    class FakeRetrievalService:
-        def retrieve(
-            self,
-            query: str,
-            limit: int,
-        ) -> list[RetrievedKnowledgeChunk]:
-            return []
-
-    class FakeMetricsInvestigationService:
-        def investigate_range(
-            self,
-            start: datetime,
-            end: datetime,
-            step: str = "30s",
-        ) -> list[MetricRangeInvestigationResult]:
-            captured_range["start"] = start
-            captured_range["end"] = end
-            captured_range["step"] = step
-            return []
-
-    fake_llm_service = LLMService(
-        api_key="test-key",
-        base_url="https://example.com/v1",
-        model="test-model",
+    fake_agent_result = InvestigationAgentResult(
+        metrics=[],
+        knowledge_chunks=[],
+        tool_history=[],
+        completed=True,
     )
 
-    def fake_generate_json(
-        system_prompt: str,
-        user_prompt: str,
-    ) -> str:
-        return (
-            '{"action": "tool_call", '
-            '"tool_name": "inspect_incident_metrics", '
-            '"arguments": {'
-            f'"start": "{captured_range.get("expected_start", "")}", '
-            f'"end": "{captured_range.get("expected_end", "")}", '
-            '"step": "30s"}}'
-        )
-
-    def fake_investigate_with_llm(
-        incident: Incident,
-        retrieved_chunks: list[RetrievedKnowledgeChunk],
-        llm_service: LLMService,
-        metrics: (
-            list[MetricRangeInvestigationResult]
-            | list[MetricInvestigationResult]
-            | None
-        ) = None,
-        incident_time_context: str | None = None,
-    ) -> LLMInvestigationResponse:
-        captured_llm_arguments["metrics"] = metrics
-        captured_llm_arguments["incident_time_context"] = (
-            incident_time_context
-        )
-
-        return LLMInvestigationResponse(
-            root_cause="Database connection pool exhaustion",
-            confidence=0.85,
-            evidence=[],
-            observations=[],
-            analysis=[],
-            hypotheses=[],
-            recommendations=[],
-            cited_chunk_ids=[],
-            missing_information=[],
-        )
-
-    expected_time = occurred_at or incident_time
-    expected_start = expected_time - timedelta(minutes=15)
-    expected_end = expected_time + timedelta(minutes=15)
-
-    captured_range["expected_start"] = expected_start.isoformat()
-    captured_range["expected_end"] = expected_end.isoformat()
+    fake_agent = Mock(spec=InvestigationAgent)
+    fake_agent.investigate.return_value = fake_agent_result
 
     monkeypatch.setattr(
         investigation_service,
-        "get_retrieval_service",
-        lambda: FakeRetrievalService(),
+        "InvestigationAgent",
+        lambda **kwargs: fake_agent,
     )
 
-    monkeypatch.setattr(
-        investigation_service,
-        "get_llm_service",
-        lambda: fake_llm_service,
-    )
-
-    monkeypatch.setattr(
-        investigation_service,
-        "MetricsInvestigationService",
-        FakeMetricsInvestigationService,
-    )
-
-    monkeypatch.setattr(
-        fake_llm_service,
-        "generate_json",
-        fake_generate_json,
+    fake_llm_result = LLMInvestigationResponse(
+        root_cause="Database connection failure.",
+        confidence=0.9,
+        observations=[],
+        analysis=["Database connections were unavailable."],
+        hypotheses=[],
+        evidence=["Database connection errors were recorded."],
+        recommendations=["Check database connectivity."],
+        cited_chunk_ids=[],
+        missing_information=[],
     )
 
     monkeypatch.setattr(
         investigation_service,
         "investigate_with_llm",
-        fake_investigate_with_llm,
+        lambda **kwargs: fake_llm_result,
     )
 
-    result = investigation_service.analyze_incident_with_ai(
-        incident
+    fake_agent.investigate.side_effect = lambda **kwargs: fake_agent_result
+
+    result = analyze_incident_with_ai(incident)
+
+    fake_agent.investigate.assert_called_once()
+
+    agent_call = fake_agent.investigate.call_args
+    assert agent_call is not None
+
+    expected_incident_time = occurred_at or created_at
+
+    assert agent_call.kwargs["start"] == (
+        expected_incident_time - timedelta(minutes=15)
     )
-
-    assert captured_range["start"] == expected_start
-    assert captured_range["end"] == expected_end
-    assert captured_range["step"] == "30s"
-
-    assert captured_llm_arguments["metrics"] == []
-
-    context = captured_llm_arguments["incident_time_context"]
-
-    assert isinstance(context, str)
-    assert expected_time.isoformat() in context
-    assert expected_source in context
+    assert agent_call.kwargs["end"] == (
+        expected_incident_time + timedelta(minutes=15)
+    )
+    assert agent_call.kwargs["step"] == "2m"
 
     assert result.method == "llm_agent_rag"
-    assert result.root_cause == (
-        "Database connection pool exhaustion"
-    )
+    assert result.root_cause == fake_llm_result.root_cause

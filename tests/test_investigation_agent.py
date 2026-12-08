@@ -10,7 +10,10 @@ from app.agents.investigation_agent import (
     InvestigationAgent,
     InvestigationAgentResult,
 )
-from app.agents.schemas import AgentDecision
+from app.agents.schemas import (
+    AgentDecision,
+    AgentStructuredDecision,
+)
 from app.schemas.knowledge import RetrievedKnowledgeChunk
 from app.services.llm_service import LLMService
 from app.services.metrics_investigation_service import (
@@ -27,11 +30,17 @@ def create_metric_result() -> MetricRangeInvestigationResult:
 
     return {
         "name": "database_used_connections",
-        "description": "Number of database connections currently in use.",
+        "description": (
+            "Number of database connections currently in use."
+        ),
         "observations": [
             {
-                "query": 'sum(db_client_connections_usage{state="used"})',
-                "metric": {"service_name": "payment-service"},
+                "query": (
+                    'sum(db_client_connections_usage{state="used"})'
+                ),
+                "metric": {
+                    "service_name": "payment-service"
+                },
                 "samples": [
                     {
                         "value": 25.0,
@@ -64,23 +73,55 @@ def create_knowledge_chunk() -> RetrievedKnowledgeChunk:
     )
 
 
+def finish_decision() -> AgentStructuredDecision:
+    return AgentStructuredDecision(
+        action="finish",
+        tool_name=None,
+        start=None,
+        end=None,
+        step=None,
+        query=None,
+        limit=None,
+    )
+
+
+def tool_decision(
+    tool_name: str,
+    start: str | None = None,
+    end: str | None = None,
+    step: str | None = None,
+    query: str | None = None,
+    limit: int | None = None,
+) -> AgentStructuredDecision:
+    return AgentStructuredDecision(
+        action="tool_call",
+        tool_name=tool_name,
+        start=start,
+        end=end,
+        step=step,
+        query=query,
+        limit=limit,
+    )
+
 
 def create_agent(
-    decisions: list[str],
+    decisions: list[AgentStructuredDecision],
     tool_results: list[ToolExecutionResult] | None = None,
     max_tool_calls: int = 3,
 ) -> tuple[InvestigationAgent, Mock, Mock]:
     """Create an investigation agent with configured mocks."""
 
     llm_service = Mock(spec=LLMService)
-    llm_service.generate_json.side_effect = decisions
+    llm_service.generate_structured.side_effect = decisions
 
     tool_registry = Mock(spec=InvestigationToolRegistry)
 
     tool_registry.get_available_tools.return_value = [
         {
             "name": "inspect_incident_metrics",
-            "description": "Retrieve approved historical Prometheus metrics.",
+            "description": (
+                "Retrieve approved historical Prometheus metrics."
+            ),
             "input_schema": {
                 "type": "object",
                 "properties": {
@@ -93,7 +134,9 @@ def create_agent(
         },
         {
             "name": "search_knowledge_base",
-            "description": "Search operational runbooks and historical incidents.",
+            "description": (
+                "Search operational runbooks and historical incidents."
+            ),
             "input_schema": {
                 "type": "object",
                 "properties": {
@@ -118,7 +161,6 @@ def create_agent(
     )
 
     return agent, llm_service, tool_registry
-
 
 
 def test_agent_decision_rejects_unknown_action() -> None:
@@ -177,9 +219,7 @@ def test_agent_rejects_invalid_time_range() -> None:
 
 def test_agent_stops_when_llm_requests_finish() -> None:
     agent, llm_service, tool_registry = create_agent(
-        decisions=[
-            '{"action": "finish"}',
-        ]
+        decisions=[finish_decision()]
     )
 
     result = agent.investigate(
@@ -195,7 +235,7 @@ def test_agent_stops_when_llm_requests_finish() -> None:
     assert result.completed is True
     assert result.metrics == []
     assert result.knowledge_chunks == []
-    assert llm_service.generate_json.call_count == 1
+    assert llm_service.generate_structured.call_count == 1
     tool_registry.execute.assert_not_called()
 
 
@@ -213,15 +253,12 @@ def test_agent_executes_approved_tool_and_collects_metrics() -> None:
 
     agent, _, tool_registry = create_agent(
         decisions=[
-            (
-                '{"action": "tool_call", '
-                '"tool_name": "inspect_incident_metrics", '
-                '"arguments": {'
-                '"start": "2026-12-03T18:15:00Z", '
-                '"end": "2026-12-03T18:45:00Z"'
-                '}}'
+            tool_decision(
+                tool_name="inspect_incident_metrics",
+                start="2026-12-03T18:15:00Z",
+                end="2026-12-03T18:45:00Z",
             ),
-            '{"action": "finish"}',
+            finish_decision(),
         ],
         tool_results=[tool_result],
     )
@@ -258,14 +295,11 @@ def test_agent_collects_knowledge_chunks() -> None:
 
     agent, _, _ = create_agent(
         decisions=[
-            (
-                '{"action": "tool_call", '
-                '"tool_name": "search_knowledge_base", '
-                '"arguments": {'
-                '"query": "database connection pool"'
-                '}}'
+            tool_decision(
+                tool_name="search_knowledge_base",
+                query="database connection pool",
             ),
-            '{"action": "finish"}',
+            finish_decision(),
         ],
         tool_results=[tool_result],
     )
@@ -287,21 +321,15 @@ def test_agent_collects_knowledge_chunks() -> None:
 def test_agent_prevents_duplicate_tool_calls() -> None:
     agent, _, tool_registry = create_agent(
         decisions=[
-            (
-                '{"action": "tool_call", '
-                '"tool_name": "search_knowledge_base", '
-                '"arguments": {'
-                '"query": "database connection pool"'
-                '}}'
+            tool_decision(
+                tool_name="search_knowledge_base",
+                query="database connection pool",
             ),
-            (
-                '{"action": "tool_call", '
-                '"tool_name": "search_knowledge_base", '
-                '"arguments": {'
-                '"query": "database connection pool"'
-                '}}'
+            tool_decision(
+                tool_name="search_knowledge_base",
+                query="database connection pool",
             ),
-            '{"action": "finish"}',
+            finish_decision(),
         ],
         tool_results=[
             ToolExecutionResult(
@@ -332,23 +360,17 @@ def test_agent_prevents_duplicate_tool_calls() -> None:
 def test_agent_respects_maximum_tool_calls() -> None:
     agent, llm_service, tool_registry = create_agent(
         decisions=[
-            (
-                '{"action": "tool_call", '
-                '"tool_name": "search_knowledge_base", '
-                '"arguments": {"query": "database pool"}'
-                '}'
+            tool_decision(
+                tool_name="search_knowledge_base",
+                query="database pool",
             ),
-            (
-                '{"action": "tool_call", '
-                '"tool_name": "search_knowledge_base", '
-                '"arguments": {"query": "database timeout"}'
-                '}'
+            tool_decision(
+                tool_name="search_knowledge_base",
+                query="database timeout",
             ),
-            (
-                '{"action": "tool_call", '
-                '"tool_name": "search_knowledge_base", '
-                '"arguments": {"query": "database connections"}'
-                '}'
+            tool_decision(
+                tool_name="search_knowledge_base",
+                query="database connections",
             ),
         ],
         tool_results=[
@@ -378,7 +400,7 @@ def test_agent_respects_maximum_tool_calls() -> None:
         ),
     )
 
-    assert llm_service.generate_json.call_count == 3
+    assert llm_service.generate_structured.call_count == 3
     assert tool_registry.execute.call_count == 3
     assert len(result.tool_history) == 3
     assert result.completed is False
@@ -398,13 +420,11 @@ def test_agent_deduplicates_knowledge_chunks() -> None:
 
     agent, _, _ = create_agent(
         decisions=[
-            (
-                '{"action": "tool_call", '
-                '"tool_name": "search_knowledge_base", '
-                '"arguments": {"query": "database pool"}'
-                '}'
+            tool_decision(
+                tool_name="search_knowledge_base",
+                query="database pool",
             ),
-            '{"action": "finish"}',
+            finish_decision(),
         ],
         tool_results=[tool_result],
     )

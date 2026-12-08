@@ -3,9 +3,6 @@ import json
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from pydantic import ValidationError
-
-from app.agents.schemas import AgentDecision
 from app.schemas.knowledge import RetrievedKnowledgeChunk
 from app.services.llm_service import LLMService
 from app.services.metrics_investigation_service import (
@@ -13,10 +10,12 @@ from app.services.metrics_investigation_service import (
 )
 from app.tools.tool_registry import InvestigationToolRegistry
 from app.tools.tool_result import ToolExecutionResult
+from app.agents.schemas import AgentDecision, AgentStructuredDecision
 
 
 MAX_TOOL_CALLS = 3
 MAX_INVALID_DECISIONS = 2
+
 
 
 SYSTEM_PROMPT = """
@@ -37,51 +36,35 @@ AVAILABLE ACTIONS:
 2. finish:
    Stop evidence collection.
 
-MANDATORY OUTPUT FORMAT:
+RESPONSE STRUCTURE:
 
-You MUST return exactly one JSON object using this structure.
+You must return a structured decision with these fields:
+- action
+- tool_name
+- start
+- end
+- step
+- query
+- limit
 
-For a tool call:
+For a metric investigation:
+- action = "tool_call"
+- tool_name = "inspect_incident_metrics"
+- start and end must contain timezone-aware timestamps.
+- step should contain the requested sampling interval.
+- query and limit must be null.
 
-{
-    "action": "tool_call",
-    "tool_name": "inspect_incident_metrics",
-    "arguments": {
-        "start": "2026-12-05T09:45:00Z",
-        "end": "2026-12-05T10:15:00Z",
-        "step": "30s"
-    }
-}
-
-For knowledge retrieval:
-
-{
-    "action": "tool_call",
-    "tool_name": "search_knowledge_base",
-    "arguments": {
-        "query": "database connection pool exhaustion",
-        "limit": 3
-    }
-}
+For a knowledge search:
+- action = "tool_call"
+- tool_name = "search_knowledge_base"
+- query must contain the search query.
+- limit should contain the requested result limit.
+- start, end and step must be null.
 
 To finish:
-
-{
-    "action": "finish",
-    "tool_name": null,
-    "arguments": {}
-}
-
-STRICT OUTPUT RULES:
-
-- Always include the action field.
-- For tool_call, include tool_name and arguments.
-- For finish, use action="finish", tool_name=null,
-  and arguments={}.
-- Never use a nested tool_call object.
-- Never return a different JSON structure.
-- Never include Markdown code fences.
-- Never include explanations outside the JSON object.
+- action = "finish"
+- tool_name must be null.
+- start, end, step, query and limit must all be null.
 
 INVESTIGATION RULES:
 
@@ -97,6 +80,7 @@ INVESTIGATION RULES:
 - Never recommend or execute remediation actions.
 - Never claim that a tool succeeded unless its result is provided.
 """
+
 
 
 @dataclass
@@ -133,6 +117,7 @@ class InvestigationAgent:
         self._tool_registry = tool_registry
         self._max_tool_calls = max_tool_calls
 
+    
     def investigate(
         self,
         incident_context: str,
@@ -172,19 +157,11 @@ class InvestigationAgent:
                 history=conversation_context,
             )
 
-            raw_decision = self._llm_service.generate_json(
-                system_prompt=SYSTEM_PROMPT,
-                user_prompt=user_prompt,
-            )
-
             try:
-                decision = AgentDecision.model_validate_json(
-                    raw_decision
-                )
+                decision = self._get_agent_decision(user_prompt)
 
-            except ValidationError as error:
+            except (ValueError, TypeError) as error:
                 invalid_decisions += 1
-
                 error_message = str(error)
 
                 result.tool_history.append(
@@ -199,9 +176,9 @@ class InvestigationAgent:
                         "action": "invalid_decision",
                         "error": error_message,
                         "instruction": (
-                            "Your previous response did not match "
-                            "the required AgentDecision JSON schema. "
-                            "Return the exact required structure."
+                            "Your previous response did not satisfy "
+                            "the required structured decision schema. "
+                            "Return a valid decision."
                         ),
                     }
                 )
@@ -297,6 +274,58 @@ class InvestigationAgent:
 
         return result
 
+
+    def _get_agent_decision(self, user_prompt: str) -> AgentDecision:
+        """Generate and convert a structured investigation-agent decision."""
+
+        structured_decision = self._llm_service.generate_structured(
+            system_prompt=SYSTEM_PROMPT,
+            user_prompt=user_prompt,
+            response_model=AgentStructuredDecision,
+        )
+
+        if structured_decision.action == "finish":
+            return AgentDecision(
+                action="finish",
+                tool_name=None,
+                arguments={},
+            )
+
+        if structured_decision.tool_name == "inspect_incident_metrics":
+            arguments: dict[str, object] = {
+                "start": structured_decision.start,
+                "end": structured_decision.end,
+            }
+
+            if structured_decision.step is not None:
+                arguments["step"] = structured_decision.step
+
+            return AgentDecision(
+                action="tool_call",
+                tool_name=structured_decision.tool_name,
+                arguments=arguments,
+            )
+
+        if structured_decision.tool_name == "search_knowledge_base":
+            arguments = {
+                "query": structured_decision.query,
+            }
+
+            if structured_decision.limit is not None:
+                arguments["limit"] = structured_decision.limit
+
+            return AgentDecision(
+                action="tool_call",
+                tool_name=structured_decision.tool_name,
+                arguments=arguments,
+            )
+
+        raise ValueError(
+            f"Unsupported investigation tool: {structured_decision.tool_name}"
+        )
+    
+    
+
     @staticmethod
     def _collect_evidence(
         result: InvestigationAgentResult,
@@ -317,6 +346,7 @@ class InvestigationAgent:
                 if chunk.chunk_id not in existing_chunk_ids:
                     result.knowledge_chunks.append(chunk)
                     existing_chunk_ids.add(chunk.chunk_id)
+    
 
     @staticmethod
     def _get_call_signature(
@@ -365,6 +395,8 @@ class InvestigationAgent:
                 "Prefer inspecting metrics and searching the knowledge "
                 "base when both are relevant.",
                 "Do not repeat an identical tool call.",
-                "Follow the exact AgentDecision JSON schema.",
+                "Follow the exact AgentStructuredDecision schema.",
+                "Return flattened fields, not a nested arguments object.",
+                "Set unused tool-specific fields to null.",
             ]
         )

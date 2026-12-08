@@ -1,15 +1,20 @@
 
+import json
+from datetime import datetime, timezone
+
 import pytest
 
 from app.models.incident import Incident
 from app.schemas.knowledge import RetrievedKnowledgeChunk
+from app.schemas.llm import (
+    InvestigationHypothesis,
+    InvestigationObservation,
+    LLMInvestigationResponse,
+)
 from app.services.llm_investigation_service import (
     investigate_with_llm,
 )
 from app.services.llm_service import LLMService
-import json
-from datetime import datetime, timezone
-
 from app.services.metrics_investigation_service import (
     MetricRangeInvestigationResult,
 )
@@ -18,7 +23,10 @@ from app.services.metrics_investigation_service import (
 def create_incident() -> Incident:
     return Incident(
         title="Payment service database connection failure",
-        description="Payment requests are failing because database connections are unavailable.",
+        description=(
+            "Payment requests are failing because database "
+            "connections are unavailable."
+        ),
         service_name="payment-service",
         severity="high",
         logs=[
@@ -36,10 +44,79 @@ def create_knowledge_chunk() -> RetrievedKnowledgeChunk:
         document_type="runbook",
         service="payment-service",
         category="database",
-        content="Check whether database connections are being released correctly.",
-        file_path="knowledge_base/runbooks/database_connection_pool.md",
+        content=(
+            "Check whether database connections are being "
+            "released correctly."
+        ),
+        file_path=(
+            "knowledge_base/runbooks/database_connection_pool.md"
+        ),
         chunk_index=0,
         distance=0.15,
+    )
+
+
+def create_llm_response(
+    root_cause: str = "Database connection pool exhaustion",
+    cited_chunk_ids: list[str] | None = None,
+    with_reasoning: bool = False,
+) -> LLMInvestigationResponse:
+    observations: list[InvestigationObservation] = []
+    analysis: list[str] = []
+    hypotheses: list[InvestigationHypothesis] = []
+    missing_information: list[str] = []
+
+    if with_reasoning:
+        observations = [
+            InvestigationObservation(
+                observation_id="OBS-001",
+                observation=(
+                    "Database connection usage is close to "
+                    "the configured maximum."
+                ),
+                source_type="log",
+                source_reference="LOG-001",
+            )
+        ]
+
+        analysis = [
+            (
+                "High connection usage combined with connection "
+                "acquisition failures suggests that requests may "
+                "be waiting for available database connections."
+            )
+        ]
+
+        hypotheses = [
+            InvestigationHypothesis(
+                description="Database connection pool exhaustion",
+                confidence=0.85,
+                supporting_observations=["OBS-001"],
+                limitations=[
+                    "Historical connection usage has not yet "
+                    "been examined."
+                ],
+            )
+        ]
+
+        missing_information = [
+            "Historical database connection utilization."
+        ]
+
+    return LLMInvestigationResponse(
+        root_cause=root_cause,
+        confidence=0.85 if with_reasoning else 0.9,
+        evidence=[
+            "HikariPool Active connections: 48/50"
+        ],
+        observations=observations,
+        analysis=analysis,
+        hypotheses=hypotheses,
+        recommendations=[
+            "Inspect database connection pool configuration."
+        ],
+        cited_chunk_ids=cited_chunk_ids or [],
+        missing_information=missing_information,
     )
 
 
@@ -52,29 +129,19 @@ def test_generates_valid_investigation(
         model="test-model",
     )
 
-    def fake_generate_json(
+    def fake_generate_structured(
         system_prompt: str,
         user_prompt: str,
-    ) -> str:
-        return """
-        {
-            "root_cause": "Database connection pool exhaustion",
-            "confidence": 0.9,
-            "evidence": [
-                "HikariPool Active connections: 48/50"
-            ],
-            "recommendations": [
-                "Inspect database connection pool configuration."
-            ],
-            "cited_chunk_ids": ["RUNBOOK-001-chunk-0"],
-            "missing_information": []
-        }
-        """
+        response_model: type[LLMInvestigationResponse],
+    ) -> LLMInvestigationResponse:
+        return create_llm_response(
+            cited_chunk_ids=["RUNBOOK-001-chunk-0"]
+        )
 
     monkeypatch.setattr(
         llm_service,
-        "generate_json",
-        fake_generate_json,
+        "generate_structured",
+        fake_generate_structured,
     )
 
     result = investigate_with_llm(
@@ -96,25 +163,19 @@ def test_rejects_unknown_citation(
         model="test-model",
     )
 
-    def fake_generate_json(
+    def fake_generate_structured(
         system_prompt: str,
         user_prompt: str,
-    ) -> str:
-        return """
-        {
-            "root_cause": "Database connection pool exhaustion",
-            "confidence": 0.9,
-            "evidence": [],
-            "recommendations": [],
-            "cited_chunk_ids": ["UNKNOWN-CHUNK"],
-            "missing_information": []
-        }
-        """
+        response_model: type[LLMInvestigationResponse],
+    ) -> LLMInvestigationResponse:
+        return create_llm_response(
+            cited_chunk_ids=["UNKNOWN-CHUNK"]
+        )
 
     monkeypatch.setattr(
         llm_service,
-        "generate_json",
-        fake_generate_json,
+        "generate_structured",
+        fake_generate_structured,
     )
 
     with pytest.raises(ValueError, match="not retrieved"):
@@ -134,52 +195,22 @@ def test_accepts_reasoned_analysis(
         model="test-model",
     )
 
-    def fake_generate_json(
+    def fake_generate_structured(
         system_prompt: str,
         user_prompt: str,
-    ) -> str:
-        return """
-        {
-            "root_cause": "Possible database connection pool exhaustion",
-            "confidence": 0.85,
-            "evidence": [
-                "HikariPool Active connections: 48/50"
-            ],
-            "observations": [
-                {
-                    "observation_id": "OBS-001",
-                    "observation": "Database connection usage is close to the configured maximum.",
-                    "source_type": "log",
-                    "source_reference": "LOG-001"
-                }
-            ],
-            "analysis": [
-                "High connection usage combined with connection acquisition failures suggests that requests may be waiting for available database connections."
-            ],
-            "hypotheses": [
-                {
-                    "description": "Database connection pool exhaustion",
-                    "confidence": 0.85,
-                    "supporting_observations": ["OBS-001"],
-                    "limitations": [
-                        "Historical connection usage has not yet been examined."
-                    ]
-                }
-            ],
-            "recommendations": [
-                "Inspect database connection pool configuration."
-            ],
-            "cited_chunk_ids": [],
-            "missing_information": [
-                "Historical database connection utilization."
-            ]
-        }
-        """
+        response_model: type[LLMInvestigationResponse],
+    ) -> LLMInvestigationResponse:
+        return create_llm_response(
+            root_cause=(
+                "Possible database connection pool exhaustion"
+            ),
+            with_reasoning=True,
+        )
 
     monkeypatch.setattr(
         llm_service,
-        "generate_json",
-        fake_generate_json,
+        "generate_structured",
+        fake_generate_structured,
     )
 
     result = investigate_with_llm(
@@ -199,7 +230,6 @@ def test_accepts_reasoned_analysis(
     ]
 
 
-
 def test_serializes_historical_metric_samples(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -211,31 +241,19 @@ def test_serializes_historical_metric_samples(
 
     captured_prompt = ""
 
-    def fake_generate_json(
+    def fake_generate_structured(
         system_prompt: str,
         user_prompt: str,
-    ) -> str:
+        response_model: type[LLMInvestigationResponse],
+    ) -> LLMInvestigationResponse:
         nonlocal captured_prompt
         captured_prompt = user_prompt
-
-        return """
-        {
-            "root_cause": "Database connection pool exhaustion",
-            "confidence": 0.85,
-            "evidence": [],
-            "observations": [],
-            "analysis": [],
-            "hypotheses": [],
-            "recommendations": [],
-            "cited_chunk_ids": [],
-            "missing_information": []
-        }
-        """
+        return create_llm_response()
 
     monkeypatch.setattr(
         llm_service,
-        "generate_json",
-        fake_generate_json,
+        "generate_structured",
+        fake_generate_structured,
     )
 
     incident_time = datetime(
@@ -245,11 +263,17 @@ def test_serializes_historical_metric_samples(
     historical_metrics: list[MetricRangeInvestigationResult] = [
         {
             "name": "database_used_connections",
-            "description": "Number of database connections currently in use.",
+            "description": (
+                "Number of database connections currently in use."
+            ),
             "observations": [
                 {
-                    "query": 'sum(db_client_connections_usage{state="used"})',
-                    "metric": {"service_name": "payment-service"},
+                    "query": (
+                        'sum(db_client_connections_usage{state="used"})'
+                    ),
+                    "metric": {
+                        "service_name": "payment-service"
+                    },
                     "samples": [
                         {
                             "value": 48.0,
@@ -258,7 +282,12 @@ def test_serializes_historical_metric_samples(
                         {
                             "value": 0.0,
                             "timestamp": datetime(
-                                2026, 12, 3, 18, 30, 30,
+                                2026,
+                                12,
+                                3,
+                                18,
+                                30,
+                                30,
                                 tzinfo=timezone.utc,
                             ),
                         },
@@ -285,16 +314,21 @@ def test_serializes_historical_metric_samples(
     )
 
     prompt_data = json.loads(captured_prompt)
-
     metric = prompt_data["metrics"][0]
 
     assert len(metric["observations"]) == 2
 
     assert metric["observations"][0]["value"] == 48.0
-    assert metric["observations"][0]["source_reference"] == "METRIC-001"
+    assert (
+        metric["observations"][0]["source_reference"]
+        == "METRIC-001"
+    )
 
     assert metric["observations"][1]["value"] == 0.0
-    assert metric["observations"][1]["source_reference"] == "METRIC-002"
+    assert (
+        metric["observations"][1]["source_reference"]
+        == "METRIC-002"
+    )
 
     assert metric["observations"][0]["timestamp"] == (
         incident_time.isoformat()
@@ -320,39 +354,29 @@ def test_serializes_failed_metric_query(
 
     captured_prompt = ""
 
-    def fake_generate_json(
+    def fake_generate_structured(
         system_prompt: str,
         user_prompt: str,
-    ) -> str:
+        response_model: type[LLMInvestigationResponse],
+    ) -> LLMInvestigationResponse:
         nonlocal captured_prompt
         captured_prompt = user_prompt
-
-        return """
-        {
-            "root_cause": "Insufficient evidence",
-            "confidence": 0.2,
-            "evidence": [],
-            "observations": [],
-            "analysis": [],
-            "hypotheses": [],
-            "recommendations": [],
-            "cited_chunk_ids": [],
-            "missing_information": [
-                "Historical metric data unavailable."
-            ]
-        }
-        """
+        return create_llm_response(
+            root_cause="Insufficient evidence"
+        )
 
     monkeypatch.setattr(
         llm_service,
-        "generate_json",
-        fake_generate_json,
+        "generate_structured",
+        fake_generate_structured,
     )
 
     historical_metrics: list[MetricRangeInvestigationResult] = [
         {
             "name": "p95_latency",
-            "description": "95th percentile payment request duration.",
+            "description": (
+                "95th percentile payment request duration."
+            ),
             "observations": [],
             "error": "Prometheus connection failed.",
             "start": datetime(
@@ -373,7 +397,6 @@ def test_serializes_failed_metric_query(
     )
 
     prompt_data = json.loads(captured_prompt)
-
     metric = prompt_data["metrics"][0]
 
     assert metric["observations"] == []

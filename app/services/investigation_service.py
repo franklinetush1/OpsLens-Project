@@ -31,7 +31,7 @@ from app.tools.tool_registry import InvestigationToolRegistry
 logger = logging.getLogger(__name__)
 
 METRIC_WINDOW_MINUTES = 15
-METRIC_SAMPLING_INTERVAL = "30s"
+METRIC_SAMPLING_INTERVAL = "2m"
 
 
 @lru_cache(maxsize=1)
