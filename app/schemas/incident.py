@@ -59,6 +59,30 @@ class InvestigationHypothesis(BaseModel):
     )
     limitations: list[str] = Field(default_factory=list)
 
+class InvestigationEvidenceSource(BaseModel):
+    """A traceable piece of evidence used during an investigation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_reference: str = Field(min_length=1)
+    source_type: Literal["log", "metric", "knowledge_document"]
+    content: str = Field(min_length=1)
+
+    # Metric-specific metadata
+    metric_name: str | None = None
+    metric_description: str | None = None
+    value: float | None = None
+    timestamp: datetime | None = None
+    query: str | None = None
+
+    # Knowledge-document metadata
+    source_id: str | None = None
+    title: str | None = None
+    document_type: str | None = None
+    file_path: str | None = None
+    chunk_id: str | None = None
+    distance: float | None = Field(default=None, ge=0.0)
+
 
 class InvestigationResult(BaseModel):
     root_cause: str
@@ -80,6 +104,9 @@ class InvestigationResult(BaseModel):
     method: str = "rule_based_baseline"
     sources: list[InvestigationSource] = Field(default_factory=list)
     missing_information: list[str] = Field(default_factory=list)
+    evidence_catalogue: list[InvestigationEvidenceSource] = Field(
+    default_factory=list
+)
 
 
 class IncidentResponse(BaseModel):

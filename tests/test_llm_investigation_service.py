@@ -12,6 +12,7 @@ from app.schemas.llm import (
     LLMInvestigationResponse,
 )
 from app.services.llm_investigation_service import (
+    build_evidence_catalogue,
     investigate_with_llm,
 )
 from app.services.llm_service import LLMService
@@ -401,3 +402,108 @@ def test_serializes_failed_metric_query(
 
     assert metric["observations"] == []
     assert metric["error"] == "Prometheus connection failed."
+
+def test_builds_traceable_evidence_catalogue() -> None:
+    incident = create_incident()
+    chunk = create_knowledge_chunk()
+
+    incident_time = datetime(
+        2026, 12, 3, 18, 30, tzinfo=timezone.utc
+    )
+
+    metrics: list[MetricRangeInvestigationResult] = [
+        {
+            "name": "database_used_connections",
+            "description": "Database connections currently in use.",
+            "observations": [
+                {
+                    "query": 'sum(db_client_connections_usage{state="used"})',
+                    "metric": {"service_name": "payment-service"},
+                    "samples": [
+                        {
+                            "value": 48.0,
+                            "timestamp": incident_time,
+                        },
+                        {
+                            "value": 0.0,
+                            "timestamp": incident_time,
+                        },
+                    ],
+                }
+            ],
+            "error": None,
+            "start": incident_time,
+            "end": incident_time,
+            "step": "2m",
+        }
+    ]
+
+    catalogue = build_evidence_catalogue(
+        incident=incident,
+        retrieved_chunks=[chunk],
+        metrics=metrics,
+    )
+
+    sources_by_reference = {
+        source.source_reference: source
+        for source in catalogue
+    }
+
+    # Original logs remain individually traceable.
+    assert sources_by_reference["LOG-001"].content == (
+        "HikariPool Active connections: 48/50"
+    )
+    assert sources_by_reference["LOG-002"].content == (
+        "Connection unavailable after 5000ms"
+    )
+
+    # Each metric sample has its own reference.
+    first_metric = sources_by_reference["METRIC-001"]
+    assert first_metric.source_type == "metric"
+    assert first_metric.value == 48.0
+    assert first_metric.metric_name == "database_used_connections"
+    assert first_metric.query == (
+        'sum(db_client_connections_usage{state="used"})'
+    )
+
+    second_metric = sources_by_reference["METRIC-002"]
+    assert second_metric.value == 0.0
+
+    # Knowledge-document references retain retrieval metadata.
+    knowledge_source = sources_by_reference[chunk.chunk_id]
+    assert knowledge_source.source_type == "knowledge_document"
+    assert knowledge_source.source_id == chunk.source_id
+    assert knowledge_source.title == chunk.title
+    assert knowledge_source.file_path == chunk.file_path
+    assert knowledge_source.distance == chunk.distance
+
+
+def test_failed_metric_query_creates_no_metric_evidence() -> None:
+    incident = create_incident()
+
+    metrics: list[MetricRangeInvestigationResult] = [
+        {
+            "name": "p95_latency",
+            "description": "95th percentile payment request duration.",
+            "observations": [],
+            "error": "Prometheus connection failed.",
+            "start": datetime(
+                2026, 12, 3, 18, 15, tzinfo=timezone.utc
+            ),
+            "end": datetime(
+                2026, 12, 3, 18, 45, tzinfo=timezone.utc
+            ),
+            "step": "2m",
+        }
+    ]
+
+    catalogue = build_evidence_catalogue(
+        incident=incident,
+        retrieved_chunks=[],
+        metrics=metrics,
+    )
+
+    assert all(
+        source.source_type != "metric"
+        for source in catalogue
+    )

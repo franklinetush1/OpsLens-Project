@@ -1,4 +1,3 @@
-
 import json
 
 from app.models.incident import Incident
@@ -10,6 +9,7 @@ from app.services.metrics_investigation_service import (
     MetricRangeInvestigationResult,
 )
 from app.schemas.llm import LLMInvestigationResponse
+from app.schemas.incident import InvestigationEvidenceSource
 
 
 SYSTEM_PROMPT = """
@@ -161,6 +161,90 @@ def _format_metric_evidence(
         f"Timestamp: {timestamp}; "
         f"PromQL: {query}"
     )
+
+def build_evidence_catalogue(
+    incident: Incident,
+    retrieved_chunks: list[RetrievedKnowledgeChunk],
+    metrics: (
+        list[MetricInvestigationResult]
+        | list[MetricRangeInvestigationResult]
+        | None
+    ) = None,
+) -> list[InvestigationEvidenceSource]:
+    """Build a traceable catalogue of all collected investigation evidence."""
+
+    catalogue: list[InvestigationEvidenceSource] = []
+
+    # Preserve original application log references.
+    for index, log in enumerate(incident.logs, start=1):
+        catalogue.append(
+            InvestigationEvidenceSource(
+                source_reference=f"LOG-{index:03d}",
+                source_type="log",
+                content=log,
+            )
+        )
+
+    # Preserve individual metric sample references.
+    metric_index = 1
+
+    for metric_result in metrics or []:
+        for observation in metric_result["observations"]:
+            if "samples" in observation:
+                samples = observation["samples"]
+            else:
+                samples = [
+                    {
+                        "value": observation["value"],
+                        "timestamp": observation["timestamp"],
+                    }
+                ]
+
+            for sample in samples:
+                timestamp = sample["timestamp"]
+                value = sample["value"]
+
+                source_reference = f"METRIC-{metric_index:03d}"
+                metric_index += 1
+
+                content = _format_metric_evidence(
+                    metric_name=metric_result["name"],
+                    description=metric_result["description"],
+                    query=observation["query"],
+                    value=value,
+                    timestamp=timestamp.isoformat(),
+                )
+
+                catalogue.append(
+                    InvestigationEvidenceSource(
+                        source_reference=source_reference,
+                        source_type="metric",
+                        content=content,
+                        metric_name=metric_result["name"],
+                        metric_description=metric_result["description"],
+                        value=value,
+                        timestamp=timestamp,
+                        query=observation["query"],
+                    )
+                )
+
+    # Preserve knowledge-document metadata and chunk references.
+    for chunk in retrieved_chunks:
+        catalogue.append(
+            InvestigationEvidenceSource(
+                source_reference=chunk.chunk_id,
+                source_type="knowledge_document",
+                content=chunk.content,
+                source_id=chunk.source_id,
+                title=chunk.title,
+                document_type=chunk.document_type,
+                file_path=chunk.file_path,
+                chunk_id=chunk.chunk_id,
+                distance=chunk.distance,
+            )
+        )
+
+    return catalogue
 
 
 def investigate_with_llm(

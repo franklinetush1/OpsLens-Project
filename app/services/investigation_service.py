@@ -17,7 +17,10 @@ from app.schemas.incident import (
     InvestigationSource,
 )
 from app.services.embedding_service import EmbeddingService
-from app.services.llm_investigation_service import investigate_with_llm
+from app.services.llm_investigation_service import (
+    build_evidence_catalogue,
+    investigate_with_llm,
+)
 from app.services.llm_service import LLMService
 from app.services.metrics_investigation_service import (
     MetricsInvestigationService,
@@ -200,6 +203,12 @@ def analyze_incident_with_ai(
         incident_time_context=incident_time_context,
     )
 
+    evidence_catalogue = build_evidence_catalogue(
+    incident=incident,
+    retrieved_chunks=agent_result.knowledge_chunks,
+    metrics=agent_result.metrics,
+    )
+
     cited_chunk_ids = set(llm_result.cited_chunk_ids)
 
     sources = [
@@ -231,6 +240,7 @@ def analyze_incident_with_ai(
         recommendations=llm_result.recommendations,
         method="llm_agent_rag",
         sources=sources,
+        evidence_catalogue=evidence_catalogue,
         missing_information=llm_result.missing_information,
     )
 

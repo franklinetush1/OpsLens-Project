@@ -405,3 +405,10 @@ def test_ai_investigation_uses_incident_time_for_metrics(
 
     assert result.method == "llm_agent_rag"
     assert result.root_cause == fake_llm_result.root_cause
+    assert result.evidence_catalogue
+
+    assert result.evidence_catalogue[0].source_reference == "LOG-001"
+    assert result.evidence_catalogue[0].source_type == "log"
+    assert result.evidence_catalogue[0].content == (
+        "Payment request returned HTTP 500."
+    )
