@@ -10,7 +10,10 @@ from app.database import Base, SessionLocal, engine
 from app.schemas.payment import PaymentCreate, PaymentResponse
 from app.services.payment_service import create_payment, get_payment
 from app.telemetry import configure_telemetry, instrument_application
+import asyncio
+import os
 
+from fastapi.responses import JSONResponse
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -75,6 +78,39 @@ def retrieve_payment(
 
 from opentelemetry import metrics
 
+def require_demo_mode() -> None:
+    demo_mode = os.getenv("DEMO_MODE", "false").lower() == "true"
+
+    if not demo_mode:
+        raise HTTPException(
+            status_code=404,
+            detail="Demo endpoints are disabled.",
+        )
+
+
+@app.get("/demo/faults/http-500")
+async def simulate_http_500() -> JSONResponse:
+    require_demo_mode()
+
+    return JSONResponse(
+        status_code=500,
+        content={
+            "error": "simulated_payment_failure",
+            "message": "This is a deliberate demo failure.",
+        },
+    )
+
+
+@app.get("/demo/faults/slow")
+async def simulate_slow_request() -> dict[str, str]:
+    require_demo_mode()
+
+    await asyncio.sleep(3)
+
+    return {
+        "status": "completed",
+        "message": "Simulated slow payment-service response.",
+    }
 
 @app.get("/debug/metrics")
 def debug_metrics() -> dict[str, str]:

@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.remediation import Remediation, RemediationEvent
-
+from fastapi.encoders import jsonable_encoder
 
 class RemediationRepository:
 
@@ -97,9 +97,11 @@ class RemediationRepository:
         actor_id: UUID,
         result: dict[str, object],
     ) -> Remediation:
+        json_compatible_result = jsonable_encoder(result)
+
         outcome = result["outcome"]
 
-        remediation.verification_result = result
+        remediation.verification_result = json_compatible_result
         remediation.status = str(outcome)
 
         RemediationRepository.add_event(
@@ -107,7 +109,7 @@ class RemediationRepository:
             remediation=remediation,
             actor_id=actor_id,
             event_type="verification_completed",
-            details=result,
+            details=json_compatible_result,
         )
 
         db.commit()
